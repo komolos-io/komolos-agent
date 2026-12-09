@@ -3,19 +3,18 @@
 A touch-and-go tool for moving to a new environment. It has two jobs, each a
 separate mode that runs once and exits:
 
-- **`--collect`**: read-only inventory. Point it at an AWS account or a set of
-  Linux servers; it writes one JSON file describing what runs there (servers,
-  networks, volumes, clusters, listening services, which hosts talk to which).
-  You read the file and decide what to do with it.
+- **`--collect ssh`**: read-only inventory of Linux servers anywhere. It writes
+  one JSON file describing what runs there (OS, packages, services, listening
+  ports, which hosts talk to which, disks). You read the file and decide what
+  to do with it.
 - **`--migrate k8s`**: moves a Kubernetes namespace (configuration, secrets,
   services, workloads and the data on their volumes) to another cluster. It
   only reads the source and writes only to the destination you name. See
   [Migrating a Kubernetes namespace](#migrating-a-kubernetes-namespace).
 
-It was built for planning migrations to [komolos](https://komolos.com), but it
-needs no komolos account and the file is yours: use it for your own
-documentation, audits or any migration. Uploading to komolos is a separate,
-optional command.
+It was built for migrations to onshore infrastructure with
+[komolos](https://komolos.com), but it needs no komolos account, and nothing it
+reads or writes is sent to komolos.
 
 Despite the name, every mode runs once and exits. There is no daemon, service
 or background process, and nothing stays behind except the file you asked for.
@@ -30,33 +29,28 @@ promises are in [its own section](#migrating-a-kubernetes-namespace).
   scheduled task, registry key or background process. Delete the binary
   and it is gone; the only thing it leaves is the output file you asked for.
 - **Phones home to no one.** No telemetry, analytics, licence check or
-  auto-update. Its only network traffic is to the AWS API endpoints or the SSH
-  hosts you name, plus the komolos upload endpoint if, and only if, you run
-  `--upload`.
-- **`--collect` changes nothing.** AWS mode uses only Describe, List and Get calls (a test
-  fails the build if the code and [`aws-iam-policy.json`](aws-iam-policy.json)
-  ever disagree). SSH mode can only run the fixed keywords of a 130-line shell
-  script you install yourself and can read.
+  auto-update. Its only network traffic is to the SSH hosts or Kubernetes
+  clusters you name.
+- **`--collect` changes nothing.** It can only run the fixed keywords of a
+  130-line shell script you install yourself and can read.
 - **`--collect` reads no data.** No file contents, command lines, environment variables,
   database rows or application payloads. Free-text fields are scrubbed of
   secret-looking strings before the file is written.
 - **Needs no inbound access.** You run it from inside your network. Nothing
   connects in.
 
-Run `komolos-agent --plan aws` or `komolos-agent --plan ssh --targets hosts.txt`
-to see exactly what a run would call, without running it.
+Run `komolos-agent --reads ssh --targets hosts.txt` to see exactly what a run
+would execute, without running it.
 
 The design follows four rules:
 
 1. **The customer starts it, from inside their network.** It runs on one
    machine they choose: a jump host, an admin laptop or a cloud shell. Nothing
    from komolos ever connects in, and no inbound firewall rule is needed.
-2. **Read-only, and only metadata.** AWS mode makes only Describe/List/Get
-   calls. SSH mode can only run the fixed keywords of a wrapper script the
-   customer installs and can read. Neither reads file contents, command lines,
-   environment variables or application data.
-3. **Review before upload.** The file stays on the customer's machine until
-   they run `komolos-agent --upload` with a one-time token.
+2. **Read-only, and only metadata.** `--collect ssh` can only run the fixed
+   keywords of a wrapper script the customer installs and can read. It reads no
+   file contents, command lines, environment variables or application data.
+3. **Nothing leaves.** Output files stay on the customer's machine.
 4. **Unknown, not guessed.** Anything the collector could not read (a missing
    permission, a tool that is not installed) is listed under `gaps`.
 
@@ -83,24 +77,6 @@ it is short.
 Files fetched with curl do not get macOS's quarantine flag, so Gatekeeper does
 not block them and no paid Apple signing is needed. Test this on a real Mac
 before you promise it to customers.
-
-## AWS mode
-
-```sh
-komolos-agent --collect aws --region eu-west-1            # or --region eu-west-1,af-south-1
-komolos-agent --collect aws --profile prod-readonly --region eu-west-1
-```
-
-It uses the standard AWS credential chain (environment variables, shared
-config and SSO profiles, instance and container roles). Grant the identity
-the read-only policy in [`aws-iam-policy.json`](aws-iam-policy.json).
-A missing permission becomes a gap and collection carries on.
-
-Collected per region: VPCs, subnets, route tables, security groups (rules as
-declared dependencies), flow-log configuration, EC2 instances (type, platform,
-image, placement, attached volumes, whether a public IP exists), EBS volumes,
-EKS clusters and ECS clusters. Only the `Name` tag is read, and it is passed
-through redaction.
 
 ## SSH mode (Linux servers anywhere)
 
@@ -193,32 +169,16 @@ Windows servers need a different mechanism (WinRM with a constrained
 PowerShell endpoint) and are not supported in v1. The collector itself runs on
 Windows; SSH mode there needs the Windows OpenSSH Client.
 
-## Review, then (optionally) upload
+## Review the file
 
 ```text
-$ komolos-agent --collect aws --region eu-west-1
+$ komolos-agent --collect ssh --targets hosts.txt
 ...
-Wrote inventory-aws.json
-provider:     aws
-account:      123456789012
-  eu-west-1      vpcs=2 subnets=6 security_groups=14 instances=9 volumes=11 eks=1 ecs=0
-gaps:         1 (reported as unknown, not guessed)
-  aws:eu-west-1 flow_logs: UnauthorizedOperation
-
-Review the file before uploading. Nothing has been sent.
+Saved   inventory-ssh.json
+Nothing was sent. The file stays on this machine.
 ```
 
-This step is optional and only for komolos customers. When satisfied, create an upload token in the komolos dashboard (Migrations, New
-upload token). It works once and expires after an hour. Then:
-
-```sh
-KOMOLOS_UPLOAD_TOKEN=kup_... komolos-agent --upload -f inventory-aws.json
-# or: --token-file token.txt, or paste it at the prompt
-```
-
-The command shows the file's summary and SHA-256 and asks for confirmation
-(`--yes` skips it). The server records the same digest and the collector
-checks that it matches.
+Anything the collector could not read is listed under `gaps`, never guessed.
 
 ## Migrating a Kubernetes namespace
 
@@ -387,11 +347,13 @@ A checksum from the same place as the binary only catches corruption. The
 cosign signature, tied to this repository's release workflow, is what shows
 the release was not replaced.
 
-## Later, not v1
+## What's next
 
-A continuous, outbound-only mode for discovery. It needs a relay,
-authentication and an ongoing trust relationship, so the run-once, file-based
-flow ships first.
+v0.4 turns this into a guided migration: discovery across Azure, AWS, Google
+Cloud and on-premises sources, a terminal UI, and node agents on the
+destination servers that copy data directly from the source. The AWS inventory
+mode and `--upload` were removed in preparation; the AWS mode returns as part
+of multi-cloud discovery.
 
 ## Security and licence
 

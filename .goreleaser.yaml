@@ -35,8 +35,6 @@ archives:
     files:
       - src: komolos-discover.sh
         strip_parent: true
-      - src: aws-iam-policy.json
-        strip_parent: true
       - LICENSE
       - NOTICE
       - README.md
@@ -62,7 +60,6 @@ release:
     - glob: install.sh
     - glob: install.ps1
     - glob: komolos-discover.sh
-    - glob: aws-iam-policy.json
 
 changelog:
   use: github

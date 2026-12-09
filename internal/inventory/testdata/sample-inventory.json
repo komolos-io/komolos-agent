@@ -1,12 +1,13 @@
 {
-  "schema_version": "0.2",
+  "schema_version": "0.3",
   "collector_version": "v0.0.0-sample",
-  "provider": "aws",
+  "provider": "ssh",
   "collected_at": "2026-11-09T10:00:00Z",
-  "aws": {
-    "account_id": "123456789012",
-    "caller_arn": "arn:aws:sts::123456789012:assumed-role/readonly/sample",
-    "regions": []
-  },
-  "gaps": []
+  "gaps": [
+    {
+      "scope": "host:10.0.0.5",
+      "area": "connect",
+      "code": "unreachable"
+    }
+  ]
 }

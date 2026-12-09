@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Removed
+
+- `--collect aws` and the AWS SDK dependency. Discovery across Azure, AWS and
+  Google Cloud comes in v0.4.
+- `--upload` and upload tokens. Inventories and move data stay on the
+  customer's machines.
+- `aws-iam-policy.json` from the repository and release assets.
+
+### Changed
+
+- `--plan ssh` is now `--reads ssh`. `--plan` now means the migration plan
+  (`--plan k8s`).
+- Inventory schema 0.3: the `aws` section is gone.
+
+## v0.2.0 (2026-11-19)
+
 - `--migrate k8s` moves a Kubernetes namespace (configuration, secrets,
   services, workloads and volume data) to another cluster through the user's
   own kubectl. The source is only read, enforced by a guard and a test.

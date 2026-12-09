@@ -307,7 +307,7 @@ func LookPath(bin string) error {
 }
 
 // Command returns the exact command line the collector runs for a target, so
-// a reviewer can see it (komolos-agent --plan ssh) before anything connects.
+// a reviewer can see it (komolos-agent --reads ssh) before anything connects.
 func (c Config) Command(t Target) []string {
 	c.defaults()
 	return append([]string{c.SSHBinary}, c.args(t)...)
