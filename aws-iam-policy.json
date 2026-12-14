@@ -16,7 +16,8 @@
         "eks:ListClusters",
         "eks:DescribeCluster",
         "ecs:ListClusters",
-        "ecs:DescribeClusters"
+        "ecs:DescribeClusters",
+        "rds:DescribeDBInstances"
       ],
       "Resource": "*"
     }

@@ -16,26 +16,31 @@ import (
 	"strings"
 	"time"
 
+	"github.com/komolos-io/komolos-agent/internal/dbdetect"
 	"github.com/komolos-io/komolos-agent/internal/ui"
 )
 
 // Config is one migration: one namespace, source cluster to destination.
 type Config struct {
-	Source, Dest  Kubectl
-	Options       Options
-	HelperImage   string        // image for the temporary restore pod on the destination
-	Wait          time.Duration // how long to wait for workloads to become ready
-	SkipData      bool
-	Overwrite     bool
-	OutDir        string
-	UI            *ui.UI // progress output; nil means silent
-	PodReadyLimit time.Duration
-	PollInterval  time.Duration // readiness polling; default 2s
+	Source, Dest Kubectl
+	Options      Options
+	HelperImage  string        // image for the temporary restore pod on the destination
+	Wait         time.Duration // how long to wait for workloads to become ready
+	SkipData     bool
+	Overwrite    bool
+	// CopyDatabaseVolumes allows a file copy of a volume that a database
+	// container mounts. Only safe when that database is stopped.
+	CopyDatabaseVolumes bool
+	OutDir              string
+	UI                  *ui.UI // progress output; nil means silent
+	PodReadyLimit       time.Duration
+	PollInterval        time.Duration // readiness polling; default 2s
 }
 
 // VolumeCopy describes one persistent volume's data move.
 type VolumeCopy struct {
 	PVC         string `json:"pvc"`
+	Database    string `json:"database,omitempty"` // engine of a database container that mounts it
 	SourcePod   string `json:"source_pod,omitempty"`
 	Container   string `json:"container,omitempty"`
 	MountPath   string `json:"mount_path,omitempty"`
@@ -157,7 +162,7 @@ func Build(ctx context.Context, c *Config) (*Plan, error) {
 	}
 
 	if !c.SkipData {
-		vols, w, err := planVolumes(ctx, c.Source, o.Namespace, keep)
+		vols, w, err := planVolumes(ctx, c.Source, o.Namespace, keep, c.CopyDatabaseVolumes)
 		if err != nil {
 			return nil, err
 		}
@@ -217,7 +222,11 @@ func needDefaultClass(objs []Object) []string {
 // planVolumes picks, for each PVC, a running source pod that mounts it, so its
 // data can be streamed out with tar. A PVC with no running consumer is
 // reported rather than copied: starting a helper pod would write to the source.
-func planVolumes(ctx context.Context, src Kubectl, ns string, manifests []Object) ([]VolumeCopy, []Warning, error) {
+//
+// A PVC mounted by a database container is not copied either, unless copyDB
+// is set: a running database rewrites its files in place, so a tar of them is
+// not a consistent database, and the file-count check cannot tell.
+func planVolumes(ctx context.Context, src Kubectl, ns string, manifests []Object, copyDB bool) ([]VolumeCopy, []Warning, error) {
 	out, err := src.Output(ctx, "get", "pods", "-n", ns, "-o", "json")
 	if err != nil {
 		return nil, nil, fmt.Errorf("list source pods: %w", err)
@@ -234,6 +243,7 @@ func planVolumes(ctx context.Context, src Kubectl, ns string, manifests []Object
 		}
 		claim := nameOf(obj)
 		v := VolumeCopy{PVC: claim, Verified: "not-checked"}
+		var dbImage string
 		if str(obj, "spec", "volumeMode") == "Block" {
 			v.Error = "raw block volume, file copy not possible"
 			vols = append(vols, v)
@@ -254,7 +264,15 @@ func planVolumes(ctx context.Context, src Kubectl, ns string, manifests []Object
 					cm, _ := c.(map[string]any)
 					for _, mt := range list(cm, "volumeMounts") {
 						mm, _ := mt.(map[string]any)
-						if mm["name"] == volName && mm["subPath"] == nil && mm["subPathExpr"] == nil && v.SourcePod == "" {
+						if mm["name"] != volName {
+							continue
+						}
+						if image, _ := cm["image"].(string); v.Database == "" {
+							if engine := dbdetect.MatchImage(image); engine != "" {
+								v.Database, dbImage = engine, image
+							}
+						}
+						if mm["subPath"] == nil && mm["subPathExpr"] == nil && v.SourcePod == "" {
 							v.SourcePod, v.Container = podName, cm["name"].(string)
 							v.MountPath, _ = mm["mountPath"].(string)
 						}
@@ -262,7 +280,12 @@ func planVolumes(ctx context.Context, src Kubectl, ns string, manifests []Object
 				}
 			}
 		}
-		if v.SourcePod == "" {
+		switch {
+		case v.Database != "" && !copyDB:
+			v.SourcePod, v.Container, v.MountPath = "", "", ""
+			v.Error = fmt.Sprintf("mounted by a running %s database (%s), and a file copy of a live database is not consistent; move it with a database tool, or stop the database and pass --copy-database-volumes",
+				v.Database, dbImage)
+		case v.SourcePod == "":
 			v.Error = "no running pod mounts it"
 		}
 		vols = append(vols, v)

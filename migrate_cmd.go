@@ -52,6 +52,7 @@ func runMigrate(ctx context.Context, args []string, plan bool, stdin io.Reader) 
 	helper := fs.String("helper-image", "busybox:1.36", "image for the temporary restore pod on the destination")
 	wait := fs.Duration("wait", 5*time.Minute, "how long to wait for workloads to become ready")
 	skipData := fs.Bool("skip-data", false, "move configuration and workloads only, not volume data")
+	copyDB := fs.Bool("copy-database-volumes", false, "also file-copy volumes mounted by database containers (postgres, mysql, ...); only safe when those databases are stopped")
 	overwrite := fs.Bool("overwrite", false, "replace objects that already exist on the destination")
 	yes := fs.Bool("yes", false, "do not ask for confirmation")
 	out := fs.String("o", "", "folder for manifests.json and report.json (default: komolos-migration-<namespace>-<time>)")
@@ -75,6 +76,7 @@ func runMigrate(ctx context.Context, args []string, plan bool, stdin io.Reader) 
 		Options: k8s.Options{Namespace: *ns, ToNamespace: *toNS, StorageClass: classes, IngressClass: ingress,
 			IncludeSecret: *secrets, KeepCronJobsActive: *cronActive},
 		HelperImage: *helper, Wait: *wait, SkipData: *skipData, Overwrite: *overwrite, OutDir: dir, UI: u,
+		CopyDatabaseVolumes: *copyDB,
 	}
 
 	title := "Kubernetes migration"

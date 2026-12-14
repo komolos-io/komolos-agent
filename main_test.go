@@ -49,10 +49,12 @@ func TestSplitMode(t *testing.T) {
 // TestIAMPolicyMatchesCode keeps aws-iam-policy.json honest: every AWS call in
 // the collector must be in the policy, and the policy must grant nothing the
 // collector does not call. Each SDK call takes a <service>.<Action>Input, so
-// the inputs in the source are the list of calls.
+// the inputs in the source are the list of calls; RDS is called directly as
+// callRDS(ctx, cfg, "<Action>", ...), so those calls are read too.
 func TestIAMPolicyMatchesCode(t *testing.T) {
 	files, _ := filepath.Glob("internal/providers/aws/*.go")
 	re := regexp.MustCompile(`\b(ec2|eks|ecs|sts)\.(\w+)Input\b`)
+	rdsCall := regexp.MustCompile(`\bcallRDS\(\w+, \w+, "(\w+)"`)
 	called := map[string]bool{}
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
@@ -64,6 +66,9 @@ func TestIAMPolicyMatchesCode(t *testing.T) {
 		}
 		for _, m := range re.FindAllStringSubmatch(string(b), -1) {
 			called[m[1]+":"+m[2]] = true
+		}
+		for _, m := range rdsCall.FindAllStringSubmatch(string(b), -1) {
+			called["rds:"+m[1]] = true
 		}
 	}
 	var p struct{ Statement []struct{ Action []string } }

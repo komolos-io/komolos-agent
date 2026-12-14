@@ -20,7 +20,7 @@ import (
 )
 
 // SchemaVersion is bumped whenever a field is added, removed or changes meaning.
-const SchemaVersion = "0.2"
+const SchemaVersion = "0.3"
 
 // MaxBytes is the largest document the collector writes or uploads, and the
 // largest the control plane accepts.
@@ -53,9 +53,10 @@ type AWS struct {
 }
 
 type AWSRegion struct {
-	Region  string  `json:"region"`
-	Network Network `json:"network"`
-	Compute Compute `json:"compute"`
+	Region    string            `json:"region"`
+	Network   Network           `json:"network"`
+	Compute   Compute           `json:"compute"`
+	Databases []ManagedDatabase `json:"databases"`
 }
 
 type Network struct {
@@ -167,6 +168,32 @@ type EKSCluster struct {
 	SubnetIDs []string `json:"subnet_ids"`
 }
 
+// ManagedDatabase is an Amazon RDS or Aurora instance, read with
+// rds:DescribeDBInstances. Engine uses the same names as Database.Engine;
+// RDSEngine keeps the exact RDS engine (for example "aurora-postgresql").
+// BackupRetentionDays and ParameterGroups decide whether replication out of
+// RDS is possible: MySQL binlog replication needs backups enabled, and
+// PostgreSQL logical replication needs rds.logical_replication in the group.
+type ManagedDatabase struct {
+	ID                  string   `json:"id"`
+	Engine              string   `json:"engine"`
+	RDSEngine           string   `json:"rds_engine"`
+	Version             string   `json:"version"`
+	Class               string   `json:"class"`
+	Status              string   `json:"status"`
+	AllocatedGiB        int32    `json:"allocated_gib"` // not meaningful for Aurora, which grows on demand
+	StorageType         string   `json:"storage_type,omitempty"`
+	MultiAZ             bool     `json:"multi_az"`
+	ClusterID           string   `json:"cluster_id,omitempty"` // Aurora cluster
+	ReplicaOf           string   `json:"replica_of,omitempty"` // source of a read replica
+	Port                int32    `json:"port,omitempty"`
+	VPCID               string   `json:"vpc_id,omitempty"`
+	PubliclyAccessible  bool     `json:"publicly_accessible"`
+	Encrypted           bool     `json:"encrypted"`
+	BackupRetentionDays int32    `json:"backup_retention_days"`
+	ParameterGroups     []string `json:"parameter_groups,omitempty"`
+}
+
 type ECSCluster struct {
 	Name           string `json:"name"`
 	Status         string `json:"status"`
@@ -194,6 +221,7 @@ type Host struct {
 	Mounts         []Mount          `json:"mounts"`
 	Disks          []Disk           `json:"disks"`
 	Containers     []Container      `json:"containers"`
+	Databases      []Database       `json:"databases"`
 }
 
 type OSInfo struct {
@@ -254,6 +282,21 @@ type Container struct {
 	Image string `json:"image"`
 	Name  string `json:"name"`
 	Ports string `json:"ports,omitempty"`
+}
+
+// Database is a database engine found on a host from evidence the collector
+// already has (processes, packages, running services, listening ports,
+// container images). No database is connected to. Evidence lists what the
+// finding rests on, for example "process:postgres" or "port:5432".
+type Database struct {
+	Engine     string   `json:"engine"`  // postgresql, mysql, mariadb, oracle, sqlserver, mongodb
+	Status     string   `json:"status"`  // running, installed, port_only (owner of the port unknown)
+	Runtime    string   `json:"runtime"` // host or container
+	Container  string   `json:"container,omitempty"`
+	Version    string   `json:"version,omitempty"` // package version or image tag; empty when unknown
+	Ports      []int    `json:"ports,omitempty"`
+	DataMounts []string `json:"data_mounts,omitempty"` // mount points dedicated to the engine's data
+	Evidence   []string `json:"evidence"`
 }
 
 // ---------- reading, writing, checking ----------
@@ -353,14 +396,15 @@ func Summary(w io.Writer, inv *Inventory) {
 	if inv.AWS != nil {
 		fmt.Fprintf(w, "account:      %s\n", inv.AWS.AccountID)
 		for _, r := range inv.AWS.Regions {
-			fmt.Fprintf(w, "  %-14s vpcs=%d subnets=%d security_groups=%d instances=%d volumes=%d eks=%d ecs=%d\n",
+			fmt.Fprintf(w, "  %-14s vpcs=%d subnets=%d security_groups=%d instances=%d volumes=%d eks=%d ecs=%d databases=%d\n",
 				r.Region, len(r.Network.VPCs), len(r.Network.Subnets), len(r.Network.SecurityGroups),
-				len(r.Compute.Instances), len(r.Compute.Volumes), len(r.Compute.EKSClusters), len(r.Compute.ECSClusters))
+				len(r.Compute.Instances), len(r.Compute.Volumes), len(r.Compute.EKSClusters), len(r.Compute.ECSClusters),
+				len(r.Databases))
 		}
 	}
 	for _, h := range inv.Hosts {
-		fmt.Fprintf(w, "  host %-20s %s, listeners=%d services=%d packages=%d containers=%d\n",
-			h.Address, h.OS.PrettyName, len(h.Listeners), len(h.Services), len(h.Packages), len(h.Containers))
+		fmt.Fprintf(w, "  host %-20s %s, listeners=%d services=%d packages=%d containers=%d databases=%d\n",
+			h.Address, h.OS.PrettyName, len(h.Listeners), len(h.Services), len(h.Packages), len(h.Containers), len(h.Databases))
 	}
 	if len(inv.Gaps) == 0 {
 		fmt.Fprintln(w, "gaps:         none")

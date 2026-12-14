@@ -80,9 +80,13 @@ func Collect(ctx context.Context, opt Options) (*inventory.AWS, []inventory.Gap,
 		ec2c := ec2.NewFromConfig(rc)
 		gaps = append(gaps, collectNetwork(ctx, ec2c, scope, &r.Network)...)
 		gaps = append(gaps, collectCompute(ctx, ec2c, eks.NewFromConfig(rc), ecs.NewFromConfig(rc), scope, &r.Compute)...)
+		r.Databases = []inventory.ManagedDatabase{}
+		if err := collectDatabases(ctx, rc, &r.Databases); err != nil {
+			gaps = append(gaps, gapFrom(scope, "databases", err))
+		}
 
-		fmt.Fprintf(opt.Log, "  %-14s instances=%d volumes=%d vpcs=%d\n",
-			region, len(r.Compute.Instances), len(r.Compute.Volumes), len(r.Network.VPCs))
+		fmt.Fprintf(opt.Log, "  %-14s instances=%d volumes=%d vpcs=%d databases=%d\n",
+			region, len(r.Compute.Instances), len(r.Compute.Volumes), len(r.Network.VPCs), len(r.Databases))
 		out.Regions = append(out.Regions, r)
 	}
 	return out, gaps, nil

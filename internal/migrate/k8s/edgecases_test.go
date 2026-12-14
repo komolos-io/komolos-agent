@@ -170,7 +170,7 @@ func TestBlockVolumesAreReportedNotCopied(t *testing.T) {
 	cfg, _ := newFakeConfig(t)
 	cfg.Source.readOnly = true
 	pvc := Object{"kind": "PersistentVolumeClaim", "metadata": Object{"name": "raw"}, "spec": Object{"volumeMode": "Block"}}
-	vols, _, err := planVolumes(context.Background(), cfg.Source, "shop", []Object{pvc})
+	vols, _, err := planVolumes(context.Background(), cfg.Source, "shop", []Object{pvc}, false)
 	if err != nil || len(vols) != 1 || !strings.Contains(vols[0].Error, "raw block volume") || vols[0].SourcePod != "" {
 		t.Fatalf("block volume: %+v %v", vols, err)
 	}
@@ -272,5 +272,55 @@ func TestPlanNamesTheRealReasonForUncopiedVolumes(t *testing.T) {
 	out := b.String()
 	if !strings.Contains(out, "raw block volume, file copy not possible, data not copied") || !strings.Contains(out, "no running pod mounts it, data not copied") {
 		t.Errorf("plan output:\n%s", out)
+	}
+}
+
+const databaseFixture = `{
+ "namespace": {"apiVersion":"v1","kind":"Namespace","metadata":{"name":"shop"}},
+ "objects": [
+  {"apiVersion":"v1","kind":"PersistentVolumeClaim","metadata":{"name":"pgdata","namespace":"shop"},"spec":{"accessModes":["ReadWriteOnce"],"resources":{"requests":{"storage":"1Gi"}}},"status":{"phase":"Bound"}},
+  {"apiVersion":"v1","kind":"PersistentVolumeClaim","metadata":{"name":"uploads","namespace":"shop"},"spec":{"accessModes":["ReadWriteOnce"],"resources":{"requests":{"storage":"1Gi"}}},"status":{"phase":"Bound"}},
+  {"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":"db","namespace":"shop"},"spec":{"selector":{"matchLabels":{"app":"db"}},"template":{"metadata":{"labels":{"app":"db"}},"spec":{"containers":[{"name":"postgres","image":"postgres:16"}]}}}}
+ ],
+ "pods": [
+  {"metadata":{"name":"db-0"},"spec":{"containers":[{"name":"exporter","image":"prometheuscommunity/postgres-exporter","volumeMounts":[]},{"name":"postgres","image":"postgres:16","volumeMounts":[{"name":"d","mountPath":"/var/lib/postgresql/data"}]}],"volumes":[{"name":"d","persistentVolumeClaim":{"claimName":"pgdata"}}]},"status":{"phase":"Running"}},
+  {"metadata":{"name":"web-1"},"spec":{"containers":[{"name":"app","image":"nginx","volumeMounts":[{"name":"u","mountPath":"/srv"}]}],"volumes":[{"name":"u","persistentVolumeClaim":{"claimName":"uploads"}}]},"status":{"phase":"Running"}}
+ ]
+}`
+
+// A volume mounted by a running database is never tar-copied by default: the
+// copy would be torn and the file-count check would still say "match".
+func TestDatabaseVolumesAreNotFileCopied(t *testing.T) {
+	cfg, root := newFakeConfig(t)
+	fx := filepath.Join(root, "fixture.json")
+	os.WriteFile(fx, []byte(databaseFixture), 0o600)
+	t.Setenv("FAKE_FIXTURE", fx)
+
+	p, err := Build(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]VolumeCopy{}
+	for _, v := range p.Volumes {
+		byName[v.PVC] = v
+	}
+	db := byName["pgdata"]
+	if db.Database != "postgresql" || db.SourcePod != "" || !strings.Contains(db.Error, "--copy-database-volumes") {
+		t.Errorf("database volume should be refused: %+v", db)
+	}
+	if up := byName["uploads"]; up.SourcePod != "web-1" || up.Error != "" || up.Database != "" {
+		t.Errorf("ordinary volume should still be copied: %+v", up)
+	}
+
+	// The operator stopped the database and says so: it is copied.
+	cfg.CopyDatabaseVolumes = true
+	p, err = Build(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range p.Volumes {
+		if v.PVC == "pgdata" && (v.SourcePod != "db-0" || v.Container != "postgres" || v.Error != "" || v.Database != "postgresql") {
+			t.Errorf("with --copy-database-volumes: %+v", v)
+		}
 	}
 }

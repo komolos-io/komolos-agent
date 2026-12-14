@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- `--collect ssh` lists the database engines on each server
+  (`hosts[].databases`: PostgreSQL, MySQL, MariaDB, Oracle, SQL Server,
+  MongoDB), with status, version, ports, data mount points and the evidence
+  each finding rests on. It is derived from what the wrapper already reports:
+  no new keyword, no database login, and installed wrappers need no update.
+  Inventory schema 0.3; the control plane accepts 0.2 and 0.3.
+- `--collect aws` lists RDS and Aurora databases per region
+  (`aws.regions[].databases`): engine, version, class, storage, Multi-AZ,
+  cluster, read-replica source, encryption, backup retention and parameter
+  groups. One new read-only permission, `rds:DescribeDBInstances`, added to
+  `aws-iam-policy.json` and enforced by the policy test. No new dependency.
+- `--migrate k8s` no longer tar-copies a volume mounted by a database
+  container, because a file copy of a live database is not consistent and the
+  file-count check cannot detect it. The claim is created empty and reported;
+  `--copy-database-volumes` copies it when the database is stopped.
 - `--migrate k8s` moves a Kubernetes namespace (configuration, secrets,
   services, workloads and volume data) to another cluster through the user's
   own kubectl. The source is only read, enforced by a guard and a test.
