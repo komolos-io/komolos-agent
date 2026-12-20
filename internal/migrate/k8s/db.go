@@ -18,15 +18,23 @@ package k8s
 //     destination is read in a snapshot taken before its workloads start.
 //
 // This is the one place the source is changed, and only for the database:
-// a publication, the replication slot the subscription creates, and a
+// a replication role that can read the tables and nothing else, a
+// publication, the replication slot the subscription creates, and a
 // temporary NodePort Service so the destination can reach the source. All
-// three are removed when the migration ends. At cutover the source's other
+// four are removed when the migration ends. The destination signs in as the
+// replication role with a password made for the run, never printed or saved;
+// the source's own administrator password is never read. At cutover the source's other
 // workloads are scaled to zero; the report prints the command to undo that.
 
 import (
 	"bufio"
 	"context"
+	"crypto/hmac"
+	"crypto/pbkdf2"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,6 +53,7 @@ const (
 	pubName       = "komolos_pub"
 	subName       = "komolos_sub"
 	replSvcPrefix = "komolos-replication-"
+	replRole      = "komolos_repl"
 	replicasAnno  = "komolos.io/replicas-at-cutover"
 )
 
@@ -60,10 +69,13 @@ type Database struct {
 	Name      string `json:"database"`
 	Port      int    `json:"port"`
 	WalLevel  string `json:"source_wal_level,omitempty"`
-	password  string
-	podLabels map[string]string
-	srcNS     string
-	dstNS     string
+	// replPassword is made for the run when replication starts. It goes to
+	// the source only as a SCRAM verifier and to the destination only on
+	// stdin, inside the subscription's connection string.
+	replPassword string
+	podLabels    map[string]string
+	srcNS        string
+	dstNS        string
 
 	Endpoint      string       `json:"replication_endpoint,omitempty"`
 	SourceBytes   int64        `json:"source_bytes"`
@@ -114,7 +126,6 @@ func detectDatabases(ctx context.Context, src Kubectl, ns string, pods []Object)
 			}
 			// The data volume: the PVC mounted at PGDATA or /var/lib/postgresql/data.
 			pgdata := "/var/lib/postgresql/data"
-			var pw string
 			for _, e := range list(cm, "env") {
 				em, _ := e.(map[string]any)
 				name, _ := em["name"].(string)
@@ -132,22 +143,11 @@ func detectDatabases(ctx context.Context, src Kubectl, ns string, pods []Object)
 					if hasVal && val != "" {
 						db.Name = val
 					}
-				case "POSTGRES_PASSWORD":
-					if hasVal {
-						pw = val
-					} else if ref := m(em, "valueFrom", "secretKeyRef"); ref != nil {
-						v, err := secretValue(ctx, src, ns, str(ref, "name"), str(ref, "key"))
-						if err != nil {
-							return nil, fmt.Errorf("database %s: read password: %w", db.SourcePod, err)
-						}
-						pw = v
-					}
 				}
 			}
 			if db.Name == "" {
 				db.Name = db.User
 			}
-			db.password = pw
 			volByName := map[string]string{}
 			for _, v := range list(pod, "spec", "volumes") {
 				vm, _ := v.(map[string]any)
@@ -193,6 +193,9 @@ func (c *Config) sourceChanges(dbs []Database, writers []Object) []SourceChange 
 	var out []SourceChange
 	for _, d := range dbs {
 		out = append(out,
+			SourceChange{What: "Role " + replRole + " in " + d.Workload + " (LOGIN, REPLICATION, SELECT on your tables)",
+				Why:  "the destination signs in as it to replicate; it can read your tables and change nothing. Its password is made for this run and never shown or saved",
+				Undo: "dropped when the run ends (DROP OWNED BY " + replRole + "; DROP ROLE " + replRole + ")"},
 			SourceChange{What: "Publication " + pubName + " in " + d.Workload,
 				Why:  "lets the destination subscribe to every table and receive each change",
 				Undo: "dropped when the run ends (DROP PUBLICATION " + pubName + ")"},
@@ -215,23 +218,6 @@ func (c *Config) sourceChanges(dbs []Database, writers []Object) []SourceChange 
 			Undo: "the report prints the kubectl scale command to restore each one"})
 	}
 	return out
-}
-
-func secretValue(ctx context.Context, k Kubectl, ns, name, key string) (string, error) {
-	out, err := k.Output(ctx, "get", "secret", name, "-n", ns, "-o", "json")
-	if err != nil {
-		return "", err
-	}
-	var s Object
-	if err := json.Unmarshal(out, &s); err != nil {
-		return "", err
-	}
-	enc := str(s, "data", key)
-	if enc == "" {
-		return "", fmt.Errorf("secret %s has no key %s", name, key)
-	}
-	b, err := base64.StdEncoding.DecodeString(enc)
-	return string(b), err
 }
 
 // ownerWorkload names the StatefulSet or Deployment that owns a pod.
@@ -281,9 +267,13 @@ func (db *Database) sourceQuery(ctx context.Context, src Kubectl, sql string) (s
 	return strings.TrimSpace(string(out)), err
 }
 
-// sourceExec runs one of the fixed statements that change the source
-// (publication create and drop). sourceGuard allows exactly these.
+// sourceExec runs one of the statements that change the source: the
+// replication role and the publication, created and dropped. Anything else
+// is refused before it reaches the pod.
 func (db *Database) sourceExec(ctx context.Context, src Kubectl, stmt string) error {
+	if !sourceStatementAllowed(stmt) {
+		return fmt.Errorf("%w: statement on the source database", errNotAllowed)
+	}
 	args := append(db.psqlArgs(db.SourcePod, db.Container, db.srcNS), "-c", stmt)
 	_, err := src.Output(ctx, args...)
 	return err
@@ -295,10 +285,96 @@ func (db *Database) destQuery(ctx context.Context, dst Kubectl, sql string) (str
 	return strings.TrimSpace(string(out)), err
 }
 
-// allowedSourceStatements are the only statements sourceGuard lets change the source.
+// allowedSourceStatements are the only fixed statements that change the
+// source. The one other is createRoleSQL, checked by its shape.
 var allowedSourceStatements = map[string]bool{
 	"CREATE PUBLICATION " + pubName + " FOR ALL TABLES": true,
 	"DROP PUBLICATION IF EXISTS " + pubName:             true,
+	sqlDropRole:                                         true,
+	sqlGrantRead:                                        true,
+}
+
+// sqlDropRole ends the replication role's sessions, revokes what it was
+// granted in this database and drops it. It does nothing if there is no role.
+const sqlDropRole = `DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '` + replRole + `') THEN ` +
+	`PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '` + replRole + `'; ` +
+	`EXECUTE 'DROP OWNED BY ` + replRole + `'; EXECUTE 'DROP ROLE ` + replRole + `'; END IF; END $$`
+
+// sqlGrantRead lets the replication role read every table in the user
+// schemas, which the subscription's first copy needs. Nothing else.
+const sqlGrantRead = `DO $$ DECLARE s text; BEGIN FOR s IN SELECT nspname FROM pg_namespace ` +
+	`WHERE nspname NOT IN ('pg_catalog','information_schema') AND nspname NOT LIKE 'pg_toast%' AND nspname NOT LIKE 'pg_temp%' LOOP ` +
+	`EXECUTE format('GRANT USAGE ON SCHEMA %I TO ` + replRole + `', s); ` +
+	`EXECUTE format('GRANT SELECT ON ALL TABLES IN SCHEMA %I TO ` + replRole + `', s); END LOOP; END $$`
+
+const createRolePrefix = "CREATE ROLE " + replRole + " LOGIN REPLICATION PASSWORD '"
+
+// createRoleSQL creates the replication role. The password is given as a
+// SCRAM-SHA-256 verifier, so the password itself never reaches the source,
+// its process list or its logs.
+func createRoleSQL(verifier string) string { return createRolePrefix + verifier + "'" }
+
+func sourceStatementAllowed(stmt string) bool {
+	if allowedSourceStatements[stmt] {
+		return true
+	}
+	v, ok := strings.CutPrefix(stmt, createRolePrefix)
+	if !ok || !strings.HasSuffix(v, "'") {
+		return false
+	}
+	v = strings.TrimSuffix(v, "'")
+	if !strings.HasPrefix(v, "SCRAM-SHA-256$4096:") {
+		return false
+	}
+	for _, r := range v {
+		if !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || strings.ContainsRune("+/=$:-", r)) {
+			return false
+		}
+	}
+	return true
+}
+
+// newReplPassword makes the replication role's password for one run.
+func newReplPassword() string {
+	b := make([]byte, 24)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// scramVerifier is what PostgreSQL stores for a SCRAM-SHA-256 password
+// (RFC 5802, RFC 7677), so CREATE ROLE can be given it in place of the
+// password.
+func scramVerifier(password string) (string, error) {
+	const iter = 4096
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return "", err
+	}
+	salted, err := pbkdf2.Key(sha256.New, password, salt, iter, sha256.Size)
+	if err != nil {
+		return "", err
+	}
+	mac := func(key []byte, msg string) []byte {
+		h := hmac.New(sha256.New, key)
+		h.Write([]byte(msg))
+		return h.Sum(nil)
+	}
+	stored := sha256.Sum256(mac(salted, "Client Key"))
+	server := mac(salted, "Server Key")
+	b64 := base64.StdEncoding.EncodeToString
+	return fmt.Sprintf("SCRAM-SHA-256$%d:%s$%s:%s", iter, b64(salt), b64(stored[:]), b64(server)), nil
+}
+
+// destExecSecret runs a statement holding a secret on the destination. It
+// goes on stdin, so it is not on any command line, and the secret is taken
+// out of any error.
+func (db *Database) destExecSecret(ctx context.Context, dst Kubectl, stmt, secret string) error {
+	err := dst.Run(ctx, strings.NewReader(stmt+";\n"), io.Discard, "exec", "-i", db.DestPod, "-n", db.dstNS, "--",
+		"psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", db.User, "-d", db.Name)
+	if err != nil && secret != "" {
+		return errors.New(strings.ReplaceAll(err.Error(), secret, "•••"))
+	}
+	return err
 }
 
 const userTables = `FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -314,15 +390,13 @@ const sqlLag = `SELECT coalesce((SELECT pg_current_wal_lsn() - confirmed_flush_l
 const sqlCurrentLSN = `SELECT pg_current_wal_lsn()`
 const sqlSlotFlushed = `SELECT coalesce((SELECT confirmed_flush_lsn >= '%s'::pg_lsn FROM pg_replication_slots WHERE slot_name = '` + subName + `'), false)`
 const sqlSequences = `SELECT quote_ident(schemaname) || '.' || quote_ident(sequencename), last_value FROM pg_sequences WHERE last_value IS NOT NULL ORDER BY 1`
+const sqlRLSTables = `SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname) ` + userTables + ` AND c.relrowsecurity ORDER BY 1`
 const sqlSubStates = `SELECT srsubstate, count(*) FROM pg_subscription_rel GROUP BY 1`
 
 /* ---------- planning ---------- */
 
 // checkDatabase reads what the live copy needs from the source.
 func (db *Database) check(ctx context.Context, src Kubectl) (warns []Warning, err error) {
-	if db.password == "" {
-		return nil, fmt.Errorf("%s: no POSTGRES_PASSWORD on the pod, so the destination cannot connect to replicate", db.Workload)
-	}
 	if db.WalLevel, err = db.sourceQuery(ctx, src, sqlWalLevel); err != nil {
 		return nil, fmt.Errorf("%s: cannot run psql in pod %s: %w", db.Workload, db.SourcePod, err)
 	}
@@ -335,6 +409,10 @@ func (db *Database) check(ctx context.Context, src Kubectl) (warns []Warning, er
 		return nil, err
 	}
 	db.SourceBytes, _ = strconv.ParseInt(size, 10, 64)
+	if rls, err := db.sourceQuery(ctx, src, sqlRLSTables); err == nil && rls != "" {
+		return nil, fmt.Errorf("%s: row-level security is on for %s, so the replication role (which reads only) cannot copy every row. Move these tables with a database tool, or turn row-level security off for the move",
+			db.Workload, strings.ReplaceAll(rls, "\n", ", "))
+	}
 	if nopk, err := db.sourceQuery(ctx, src, sqlNoPK); err == nil && nopk != "" {
 		warns = append(warns, Warning{Kind: "Database", Name: db.Workload,
 			Message: "tables without a primary key replicate inserts only; updates and deletes to them fail during the copy: " + strings.ReplaceAll(nopk, "\n", ", ")})
@@ -428,6 +506,9 @@ func (c *Config) cleanupSource(db *Database) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	_ = db.sourceExec(ctx, c.sourceWriter(), "DROP PUBLICATION IF EXISTS "+pubName)
+	if err := db.sourceExec(ctx, c.sourceWriter(), sqlDropRole); err != nil {
+		c.ui().Row(ui.Warn, "Source", "role "+replRole+" was not dropped ("+firstLine(err.Error())+"). Drop it yourself: DROP OWNED BY "+replRole+"; DROP ROLE "+replRole+";")
+	}
 	if c.DBEndpoint == "" {
 		_ = c.sourceWriter().Run(ctx, nil, io.Discard, "delete", "service", replSvcPrefix+shortHash(db.Workload), "-n", c.Options.Namespace, "--ignore-not-found")
 	}
@@ -476,16 +557,31 @@ func (c *Config) syncDatabase(ctx context.Context, db *Database, u *ui.UI) error
 		return err
 	}
 	db.Endpoint = fmt.Sprintf("%s:%d", host, port)
-	if err := db.sourceExec(ctx, c.sourceWriter(), "DROP PUBLICATION IF EXISTS "+pubName); err != nil {
-		l.Done(ui.Fail, firstLine(err.Error()))
+	// A role or publication left by an interrupted run is replaced.
+	for _, stmt := range []string{"DROP PUBLICATION IF EXISTS " + pubName, sqlDropRole} {
+		if err := db.sourceExec(ctx, c.sourceWriter(), stmt); err != nil {
+			l.Done(ui.Fail, firstLine(err.Error()))
+			return err
+		}
+	}
+	db.replPassword = newReplPassword()
+	verifier, err := scramVerifier(db.replPassword)
+	if err != nil {
+		l.Done(ui.Fail, "could not make the replication password")
 		return err
+	}
+	for _, stmt := range []string{createRoleSQL(verifier), sqlGrantRead} {
+		if err := db.sourceExec(ctx, c.sourceWriter(), stmt); err != nil {
+			l.Done(ui.Fail, "could not create the replication role")
+			return fmt.Errorf("replication role on source: %w", err)
+		}
 	}
 	if err := db.sourceExec(ctx, c.sourceWriter(), "CREATE PUBLICATION "+pubName+" FOR ALL TABLES"); err != nil {
 		l.Done(ui.Fail, firstLine(err.Error()))
 		return fmt.Errorf("create publication on source: %w", err)
 	}
-	conn := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s connect_timeout=10", host, port, db.User, db.password, db.Name)
-	_, err = db.destQuery(ctx, c.Dest, "CREATE SUBSCRIPTION "+subName+" CONNECTION "+pqQuote(conn)+" PUBLICATION "+pubName+" WITH (copy_data = true, streaming = on)")
+	conn := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s connect_timeout=10", host, port, replRole, db.replPassword, db.Name)
+	err = db.destExecSecret(ctx, c.Dest, "CREATE SUBSCRIPTION "+subName+" CONNECTION "+pqQuote(conn)+" PUBLICATION "+pubName+" WITH (copy_data = true, streaming = on)", db.replPassword)
 	if err != nil {
 		l.Done(ui.Fail, "destination could not connect to "+db.Endpoint)
 		return fmt.Errorf("create subscription (destination must reach %s): %w", db.Endpoint, err)

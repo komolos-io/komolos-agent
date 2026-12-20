@@ -30,7 +30,7 @@ func TestLiveDatabase(t *testing.T) {
 		PollInterval: time.Second,
 	}
 	db := &Database{Engine: "postgresql", Workload: "StatefulSet/postgres", SourcePod: "postgres-0", Container: "postgres",
-		DestPod: "postgres-0", User: "postgres", Name: "shop", Port: 5432, password: "shoppass",
+		DestPod: "postgres-0", User: "postgres", Name: "shop", Port: 5432,
 		podLabels: map[string]string{"app": "postgres"}, srcNS: "shop", dstNS: "shop"}
 	ctx := context.Background()
 	if _, err := db.check(ctx, c.Source); err != nil {

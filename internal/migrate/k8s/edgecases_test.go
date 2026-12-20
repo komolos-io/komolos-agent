@@ -340,7 +340,7 @@ func TestPostgresVolumeGoesToLiveCopy(t *testing.T) {
 	os.WriteFile(fx, []byte(databaseFixture), 0o600)
 	t.Setenv("FAKE_FIXTURE", fx)
 
-	if _, err := Build(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "POSTGRES_PASSWORD") {
+	if _, err := Build(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "cannot run psql") {
 		t.Fatalf("want the live-copy blocker, got %v", err)
 	}
 	cfg.CopyDatabaseVolumes = true
@@ -371,7 +371,7 @@ func TestSourceChangesListed(t *testing.T) {
 		whats = append(whats, sc.What)
 	}
 	all := strings.Join(whats, "|")
-	for _, want := range []string{"Publication komolos_pub", "Replication slot komolos_sub", "(NodePort)", "Scale Deployment/web to 0"} {
+	for _, want := range []string{"Role komolos_repl", "Publication komolos_pub", "Replication slot komolos_sub", "(NodePort)", "Scale Deployment/web to 0"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("missing %q in %v", want, whats)
 		}
@@ -434,5 +434,45 @@ func TestHoldWorkloads(t *testing.T) {
 	}
 	if replicasOf(objs[1]) != 0 || origReplicas(objs[1]) != 3 {
 		t.Errorf("web: replicas %d, original %d", replicasOf(objs[1]), origReplicas(objs[1]))
+	}
+}
+
+// The replication role's password never reaches the source: only its SCRAM
+// verifier does, and only in the one CREATE ROLE shape the writer accepts.
+func TestReplicationRoleStatements(t *testing.T) {
+	pw := newReplPassword()
+	if len(pw) != 48 || pw == newReplPassword() {
+		t.Fatalf("password %q", pw)
+	}
+	v, err := scramVerifier(pw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(v, "SCRAM-SHA-256$4096:") || strings.Count(v, "$") != 2 || strings.Contains(v, pw) {
+		t.Fatalf("verifier %q", v)
+	}
+	stmt := createRoleSQL(v)
+	if strings.Contains(stmt, "SUPERUSER") || strings.Contains(stmt, pw) || !sourceStatementAllowed(stmt) {
+		t.Errorf("create role %q", stmt)
+	}
+	for _, ok := range []string{sqlDropRole, sqlGrantRead, "CREATE PUBLICATION komolos_pub FOR ALL TABLES", "DROP PUBLICATION IF EXISTS komolos_pub"} {
+		if !sourceStatementAllowed(ok) {
+			t.Errorf("refused %q", ok)
+		}
+	}
+	for _, bad := range []string{
+		createRolePrefix + "x' SUPERUSER '",
+		createRolePrefix + "SCRAM-SHA-256$4096:a$b:c' SUPERUSER; --'",
+		createRolePrefix + pw + "'",
+		"DROP TABLE orders",
+		"ALTER ROLE komolos_repl SUPERUSER",
+		sqlGrantRead + "; DROP TABLE orders",
+	} {
+		if sourceStatementAllowed(bad) {
+			t.Errorf("allowed %q", bad)
+		}
+	}
+	if !strings.Contains(sqlGrantRead, "GRANT SELECT") || strings.Contains(sqlGrantRead, "INSERT") || strings.Contains(sqlGrantRead, "ALL PRIVILEGES") {
+		t.Error("the role reads only")
 	}
 }

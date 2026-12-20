@@ -500,16 +500,25 @@ for the copy, or use `--skip-data`.
     scaled to zero, the last changes drain, sequences are moved, the
     destination's workloads start, and row counts are compared table by table
     in a snapshot. The pause is measured and reported. It needs
-    `wal_level=logical` on the source and `POSTGRES_PASSWORD` on its pod; the
-    plan stops before writing anything if either is missing. Tables without a
-    primary key are listed: updates and deletes to them do not replicate.
+    `wal_level=logical` on the source; the plan stops before writing anything
+    if it is not set, or if a table has row-level security on. Tables without
+    a primary key are listed: updates and deletes to them do not replicate.
+  - **The destination signs in as its own replication role**, `komolos_repl`,
+    with LOGIN, REPLICATION and SELECT on the tables, nothing more. Its
+    password is made for the run and sent to the source only as a SCRAM
+    verifier; it reaches the destination on stdin, inside the subscription, and
+    is never printed, put on a command line or saved. The database's
+    administrator password is not read. The role is dropped when the run ends,
+    and if that fails the run says so with the command to drop it.
   - **Changes on the source** are listed in the plan before you type `yes`,
-    each with why and how it is undone: a publication, the replication slot
-    the destination's subscription creates, a temporary NodePort Service (not
-    with `--db-endpoint host:port`), and scaling the source's writers to zero
-    at cutover. The publication and Service are removed when the run ends; the
-    report prints the `kubectl scale` commands that undo the cutover. Every
-    other source command still goes through the read-only guard.
+    each with why and how it is undone: the replication role, a publication,
+    the replication slot the destination's subscription creates, a temporary
+    NodePort Service (not with `--db-endpoint host:port`), and scaling the
+    source's writers to zero at cutover. The role, publication and Service are
+    removed when the run ends; the report prints the `kubectl scale` commands
+    that undo the cutover. Every other source command still goes through the
+    read-only guard, and the statements that change the source database are
+    limited to these.
   - **Other engines** (MySQL, MariaDB, Oracle, SQL Server, MongoDB images): the
     claim is created empty and reported, with the engine in `report.json`.
     Move the data with the database's own tools, or stop the database and pass
