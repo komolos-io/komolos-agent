@@ -228,9 +228,18 @@ pasted text. To keep it off the screen, leave it out of the address and set
 `PGPASSWORD` or `MYSQL_PWD`, or use `~/.pgpass` or `~/.my.cnf`; the client
 reads those itself.
 
-Running the plan is not in this build. A live PostgreSQL copy exists for
-Kubernetes on the `feat/live-database` branch and moves here when that is
-merged. MySQL, MariaDB and Oracle live sync are outside v0.4.
+Running the plan is not in this build. The live PostgreSQL copy runs today
+for databases inside Kubernetes (`--migrate k8s`); running it from a server
+or a database address comes next. MySQL, MariaDB and Oracle live sync are
+outside v0.4.
+
+When you pick **One database** on servers you named, the same read-only
+server inventory runs first and lists the databases it finds on that
+server, with what each finding rests on (process, package, service, port or
+container image). It signs in to none of them. Pick one and its address is
+filled in for you; engines this version doesn't move (Oracle, SQL Server,
+MongoDB) are listed but not offered. With **Everything** or **One server**,
+the databases found appear as checks on the plan.
 
 ### How it reads logins
 

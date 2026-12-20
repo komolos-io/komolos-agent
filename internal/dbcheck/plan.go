@@ -51,7 +51,7 @@ func DatabasePlanTo(src Side, dst string, whole bool) []Step {
 func NotBuilt(e Engine) string {
 	switch e {
 	case PostgreSQL:
-		return "Running this plan is not in this build yet. komolos-agent has a live PostgreSQL copy for Kubernetes on the feat/live-database branch; it moves here when that branch is merged."
+		return "Running this plan is not in this build yet. The live PostgreSQL copy runs today for databases inside Kubernetes (komolos-agent --migrate k8s); running it from a server or a database address comes next."
 	case MySQL, MariaDB:
 		return "MySQL and MariaDB live sync are outside v0.4. This plan is saved for later."
 	}

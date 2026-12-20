@@ -20,6 +20,10 @@
   in, reads the catalog read-only with `psql` or `mysql`, checks replication
   readiness on both ends, and plans a direct source-to-destination copy.
   Passwords are used for the run only and never printed or saved.
+- For servers, the read-only inventory now names the databases on each one
+  with its evidence. **One database** lists them to pick from (engines this
+  version doesn't move are shown, not offered); **Everything** and **One
+  server** list them as checks, and the plan says PostgreSQL is copied live.
 - A welcome screen with the logo and a short animation while logins are read,
   and a moving-packet line while a database is probed. Off a terminal, with
   `--json`, in CI or in a narrow window it is reduced or left out.

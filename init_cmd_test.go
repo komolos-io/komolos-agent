@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/komolos-io/komolos-agent/internal/dbcheck"
+	"github.com/komolos-io/komolos-agent/internal/inventory"
 	"github.com/komolos-io/komolos-agent/internal/sessions"
 	"github.com/komolos-io/komolos-agent/internal/ui"
 	"github.com/komolos-io/komolos-agent/internal/workspace"
@@ -35,6 +36,8 @@ type fakes struct {
 	runs      []dbcheck.Command
 	dbReply   map[string]string // client name: output
 	listening func(address string) bool
+	found     []hostDatabase // what the server inventory finds
+	invPaths  []string
 }
 
 func (f *fakes) st() stages {
@@ -49,6 +52,10 @@ func (f *fakes) st() stages {
 		collect: func(_ context.Context, args []string) error {
 			f.collected = append(f.collected, args)
 			return nil
+		},
+		databases: func(p string) []hostDatabase {
+			f.invPaths = append(f.invPaths, p)
+			return f.found
 		},
 		exists: func(p string) bool { return f.files[p] },
 		dial: func(_ context.Context, address string) (net.Conn, error) {
@@ -250,7 +257,7 @@ func TestInitDatabaseToDatabase(t *testing.T) {
 	if strings.Join(f.stages, ",") != "choose-source,scope,destination,checks,plan" {
 		t.Errorf("saves %v\n%s", f.stages, out)
 	}
-	for _, s := range []string{"PostgreSQL 16.4", "CREATE SUBSCRIPTION", "Nothing was changed on either database", "feat/live-database"} {
+	for _, s := range []string{"PostgreSQL 16.4", "CREATE SUBSCRIPTION", "Nothing was changed on either database", "--migrate k8s"} {
 		if !strings.Contains(out, s) {
 			t.Errorf("output lacks %q:\n%s", s, out)
 		}
@@ -294,10 +301,15 @@ func TestInitDatabaseOnAServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(f.collected) != 0 {
-		t.Errorf("inventory ran for a database move: %v", f.collected)
+	// The read-only inventory runs on that server to find its databases;
+	// it found none here, so the address is asked with the host filled in.
+	if len(f.collected) != 1 || strings.Join(f.collected[0], " ") != "--host admin@web1 -o move/inventory-ssh.json" {
+		t.Errorf("collect args %v", f.collected)
 	}
-	for _, s := range []string{`kind: "database"`, `- "admin@web1"`, `database: "postgresql://web1:5432/shop"`, `kind: "vm"`, `host: "vm9"`} {
+	if !strings.Contains(out, "No database found on web1") {
+		t.Errorf("output:\n%s", out)
+	}
+	for _, s := range []string{`kind: "database"`, `- "admin@web1"`, `inventory: "inventory-ssh.json"`, `database: "postgresql://web1:5432/shop"`, `kind: "vm"`, `host: "vm9"`} {
 		if !strings.Contains(f.yaml, s) {
 			t.Errorf("komolos.yaml lacks %s:\n%s\n%s", s, f.yaml, out)
 		}
@@ -312,5 +324,60 @@ func TestInitDatabaseUnreachable(t *testing.T) {
 	}
 	if out, _ := run(t, f, &sessions.Choice{Kind: "database"}, "postgresql://[bad\n"); !strings.Contains(out, "Nothing was saved") {
 		t.Errorf("bad address:\n%s", out)
+	}
+}
+
+func found() []hostDatabase {
+	return []hostDatabase{
+		{Host: "web1", DB: inventory.Database{Engine: "postgresql", Status: "running", Runtime: "host", Version: "14.11", Ports: []int{5433}, Evidence: []string{"process postgres", "package postgresql-14"}}},
+		{Host: "web1", DB: inventory.Database{Engine: "oracle", Status: "running", Runtime: "host", Ports: []int{1521}, Evidence: []string{"process ora_pmon_ORCL"}}},
+		{Host: "web1", DB: inventory.Database{Engine: "mysql", Status: "running", Runtime: "container", Container: "orders", Version: "8.4", Ports: []int{3306}, Evidence: []string{"container image mysql:8.4"}}},
+	}
+}
+
+func TestInitDatabaseFoundOnAServer(t *testing.T) {
+	// Postgres listens on 5433 here, the port the inventory saw.
+	f := &fakes{found: found(), dbReply: map[string]string{"psql": pgOut},
+		listening: func(a string) bool { return strings.HasSuffix(a, ":5433") }}
+	// One database, on web1: pick the first found (PostgreSQL), Enter for its address.
+	out, err := run(t, f, &sessions.Choice{Kind: "server"}, "admin@web1\n3\n1\n\n1\n3\n3\nvm9\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"Databases found", "PostgreSQL 14.11", "port 5433", "process postgres", "container orders", "Oracle: not moved by this version", "Enter for web1:5433"} {
+		if !strings.Contains(out, s) {
+			t.Errorf("output lacks %q:\n%s", s, out)
+		}
+	}
+	if !strings.Contains(f.yaml, `database: "postgresql://web1:5433/shop"`) {
+		t.Errorf("komolos.yaml:\n%s\n%s", f.yaml, out)
+	}
+	// Oracle is shown, never offered: the options are PostgreSQL, MySQL and Another address.
+	if strings.Count(out, "Another address") != 1 || strings.Contains(out, "3  Oracle") {
+		t.Errorf("options:\n%s", out)
+	}
+}
+
+func TestInitServersListDatabasesAsChecks(t *testing.T) {
+	f := &fakes{found: found()}
+	out, err := run(t, f, &sessions.Choice{Kind: "server"}, "web1\n1\n1\nvm1\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(f.invPaths, ",") != "move/inventory-ssh.json" {
+		t.Errorf("inventory read from %v", f.invPaths)
+	}
+	if strings.Join(f.stages, ",") != "choose-source,scope,destination,checks,plan" {
+		t.Errorf("saves %v", f.stages)
+	}
+	for _, s := range []string{"Databases found", "web1, on the host, port 5433", "pick One database on this server", "MySQL and MariaDB live sync are outside v0.4", "Oracle is not moved by this version", "logical replication"} {
+		if !strings.Contains(out, s) {
+			t.Errorf("output lacks %q:\n%s", s, out)
+		}
+	}
+	for _, s := range []string{"checks:", `status: "warn"`, `status: "unknown"`} {
+		if !strings.Contains(f.yaml, s) {
+			t.Errorf("komolos.yaml lacks %s:\n%s", s, f.yaml)
+		}
 	}
 }

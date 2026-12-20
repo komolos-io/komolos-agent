@@ -33,16 +33,19 @@ var initFlags = map[string]bool{
 type stages struct {
 	migrate func(ctx context.Context, args []string, in io.Reader) error
 	collect func(ctx context.Context, args []string) error
-	exists  func(path string) bool
-	dial    dbcheck.Dial
-	db      dbcheck.Env
+	// databases reads the databases the server inventory found.
+	databases func(inventoryPath string) []hostDatabase
+	exists    func(path string) bool
+	dial      dbcheck.Dial
+	db        dbcheck.Env
 	// save writes one part of the move to dir/komolos.yaml.
 	save func(dir string, p *workspace.Part) error
 }
 
 var realStages = stages{
-	migrate: func(ctx context.Context, args []string, in io.Reader) error { return runMigrate(ctx, args, false, in) },
-	collect: runSSH,
+	migrate:   func(ctx context.Context, args []string, in io.Reader) error { return runMigrate(ctx, args, false, in) },
+	collect:   runSSH,
+	databases: serverDatabases,
 	exists: func(p string) bool {
 		st, err := os.Stat(p)
 		return err == nil && !st.IsDir()
@@ -368,7 +371,19 @@ func (f *flow) servers() error {
 		if h == "" {
 			return f.stop("No server chosen.")
 		}
-		return f.database(hostOnly(h))
+		// The same read-only inventory finds the databases on the server,
+		// from its processes, packages, services, ports and containers; it
+		// signs in to none of them.
+		f.part.Source.Inventory = "inventory-ssh.json"
+		path := filepath.Join(f.dir, "inventory-ssh.json")
+		var dbs []hostDatabase
+		if err := f.collect(f.ctx, []string{"--host", h, "-o", path}); err != nil {
+			f.t.Note(ui.Warn, "Could not read "+h+": "+err.Error()+". Give the database's address next.")
+			f.t.Text("To see the exact commands first, without running them: komolos-agent --reads ssh --host " + h)
+		} else {
+			dbs = f.found(path)
+		}
+		return f.database(f.pickServerDatabase(hostOnly(h), dbs))
 	default:
 		return f.stop("Nothing chosen.")
 	}
@@ -380,6 +395,8 @@ func (f *flow) servers() error {
 	if err := f.collect(f.ctx, append(collectArgs, "-o", filepath.Join(f.dir, "inventory-ssh.json"))); err != nil {
 		return err
 	}
+	dbs := f.found(filepath.Join(f.dir, "inventory-ssh.json"))
+	f.showDatabases(dbs)
 
 	f.t.Section("Destination")
 	switch f.pick("Move to?", "1 or 2",
@@ -403,16 +420,29 @@ func (f *flow) servers() error {
 	if err := f.save(workspace.StageDestination); err != nil {
 		return err
 	}
+	if len(dbs) > 0 {
+		f.part.Checks = databaseChecks(dbs)
+		if err := f.save(workspace.StageChecks); err != nil {
+			return err
+		}
+		f.t.Section("Checks")
+		f.printChecks(f.part.Checks)
+	}
+	build := "Build the move: set up each service on the destination and copy its data."
+	if postgresFound(dbs) {
+		build = "Build the move: set up each service on the destination, copy its data, and copy PostgreSQL live with its own logical replication, straight from source to destination, then pause writes for the cutover."
+	}
 	f.part.Plan = []dbcheck.Step{
 		{Where: "you", Text: "Read the inventory in inventory-ssh.json: services, ports, data directories and databases on each server."},
 		{Where: "destination", Text: "Install a node agent on each destination machine. It pulls files and data straight from the source servers; nothing passes through this machine."},
-		{Where: "destination", Text: "Build the move: set up each service on the destination, copy its data, and keep databases in sync with their own replication."},
+		{Where: "destination", Text: build},
 		{Where: "you", Text: "Cut over when you type yes; the source servers stay as they are as the fallback."},
 	}
 	f.part.Next = "Build the move and the node agents are not in this build yet. Nothing was changed on any server."
 	if err := f.save(workspace.StagePlan); err != nil {
 		return err
 	}
+	f.t.Section("Plan")
 	f.printPlan(f.part.Plan)
 	f.t.Text(f.part.Next)
 	f.t.Text("The plan is saved in " + workspace.Path(f.dir) + ".")
@@ -510,8 +540,8 @@ func (f *flow) database(prefill string) error {
 	if !ok {
 		return f.stop("Nothing was changed.")
 	}
-	hosts := f.part.Source.Hosts
-	f.part.Source = workspace.Source{Kind: "database", Hosts: hosts, Database: src.Target.String(),
+	hosts, inv := f.part.Source.Hosts, f.part.Source.Inventory
+	f.part.Source = workspace.Source{Kind: "database", Hosts: hosts, Inventory: inv, Database: src.Target.String(),
 		Engine: string(src.Target.Engine), Version: src.Version()}
 	if err := f.save(workspace.StageSource); err != nil {
 		return err
