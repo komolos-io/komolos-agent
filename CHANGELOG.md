@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Added
+
+- Running `komolos-agent` with no mode flag starts the guided flow. Its first
+  stage, Choose source, lists the AWS, Azure, Google Cloud, Oracle Cloud,
+  DigitalOcean, Hetzner Cloud and kubeconfig logins already on the machine,
+  marks each active, not checked or expired, and runs the provider's own
+  sign-in for an expired one. Reads the CLIs' files only, stores no
+  credentials and makes no network calls unless `--check` is given. The source
+  picked feeds the next stage: a Kubernetes context goes on to a namespace move
+  (plan first, nothing written without `yes`), Linux servers go on to the SSH
+  inventory. `--json` prints the sources for scripts and asks nothing.
+- The mode flags (`--collect`, `--reads`, `--plan`, `--migrate`) still run one
+  stage directly, for scripts.
+
 ### Removed
 
 - `--collect aws` and the AWS SDK dependency. Discovery across Azure, AWS and

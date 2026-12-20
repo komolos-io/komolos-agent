@@ -15,6 +15,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -91,7 +92,9 @@ func pad(s string, n int) string {
 // right. The logo is shown only on a terminal, and not when KOMOLOS_NO_BANNER
 // is set; the title line always is.
 func (u *UI) Banner(title, version string) {
-	if u.live && os.Getenv("KOMOLOS_NO_BANNER") == "" {
+	// The logo opens the run once; a later stage in the same run (the guided
+	// flow going on to a migration) shows only its title.
+	if u.live && os.Getenv("KOMOLOS_NO_BANNER") == "" && logoShown.CompareAndSwap(false, true) {
 		u.println("")
 		for i, line := range strings.Split(banner, "\n") {
 			u.println("  " + u.paint(gradient[i%len(gradient)]+bold, line))
@@ -105,6 +108,8 @@ func (u *UI) Banner(title, version string) {
 	u.println("  " + u.paint(bold, title) + strings.Repeat(" ", gap) + u.paint(dim, version))
 	u.println("")
 }
+
+var logoShown atomic.Bool
 
 // KV prints an aligned "label  value" header line with an optional dim note.
 func (u *UI) KV(label, value, note string) {
@@ -154,6 +159,34 @@ func (u *UI) Prompt(q string) {
 	defer u.mu.Unlock()
 	fmt.Fprint(u.w, "\n  "+u.paint(bold, q)+"  "+u.paint(dim, "type yes ›")+" ")
 }
+
+// Choice is one numbered entry on a screen the user picks from: a right-
+// aligned key, a mark, a label and a value. The value column starts after
+// width characters of label, or after the usual row label width if that is
+// wider, so a screen can line up labels longer than Row's.
+func (u *UI) Choice(key string, mark Mark, label string, width int, value string) {
+	if n := utf8.RuneCountInString(key); n < 2 {
+		key = strings.Repeat(" ", 2-n) + key
+	}
+	u.println("  " + u.paint(aqua+bold, key) + "  " + u.mark(mark) + "  " + pad(label, max(width+2, labelWidth)) + u.valueColor(mark, value))
+}
+
+// Detail prints a dim line under a Choice of the same width, in its value
+// column.
+func (u *UI) Detail(width int, s string) {
+	u.println(strings.Repeat(" ", 9+max(width+2, labelWidth)) + u.paint(dim, s))
+}
+
+// Ask writes a question and a dim hint of the accepted answers, without a
+// newline.
+func (u *UI) Ask(q, hint string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	fmt.Fprint(u.w, "\n  "+u.paint(bold, q)+"  "+u.paint(dim, hint+" ›")+" ")
+}
+
+// Interactive reports whether f is a terminal a person can answer on.
+func Interactive(f *os.File) bool { return isTerminal(f) && os.Getenv("TERM") != "dumb" }
 
 type Mark int
 

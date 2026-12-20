@@ -1,7 +1,21 @@
 # komolos-agent
 
-A touch-and-go tool for moving to a new environment. It has two jobs, each a
-separate mode that runs once and exits:
+A touch-and-go tool for moving to a new environment. Start it with no flags:
+
+```sh
+komolos-agent
+```
+
+It opens **Choose source**, the first stage of every move. It lists the cloud
+and Kubernetes logins already on this machine (aws, az, gcloud, oci, doctl,
+hcloud and kubeconfig) and Linux servers over SSH, says which logins are
+active or expired, and opens the provider's own sign-in for an expired one.
+The source you pick goes straight into the next stage: a Kubernetes context
+goes on to a namespace move, Linux servers go on to an inventory. It stores no
+credentials. See [Choosing a source](#choosing-a-source).
+
+Each stage can also be run directly with a mode flag, for scripts and CI. Each
+runs once and exits:
 
 - **`--collect ssh`**: read-only inventory of Linux servers anywhere. It writes
   one JSON file describing what runs there (OS, packages, services, listening
@@ -30,7 +44,8 @@ promises are in [its own section](#migrating-a-kubernetes-namespace).
   and it is gone; the only thing it leaves is the output file you asked for.
 - **Phones home to no one.** No telemetry, analytics, licence check or
   auto-update. Its only network traffic is to the SSH hosts or Kubernetes
-  clusters you name.
+  clusters you name, and, only with `--check`, to the cloud providers whose
+  logins Choose source lists, through their own CLIs.
 - **`--collect` changes nothing.** It can only run the fixed keywords of a
   130-line shell script you install yourself and can read.
 - **`--collect` reads no data.** No file contents, command lines, environment variables,
@@ -77,6 +92,71 @@ it is short.
 Files fetched with curl do not get macOS's quarantine flag, so Gatekeeper does
 not block them and no paid Apple signing is needed. Test this on a real Mac
 before you promise it to customers.
+
+## Choosing a source
+
+```sh
+komolos-agent              # Choose source, then the next stage
+komolos-agent --check      # also confirm each session with its provider first
+komolos-agent --json       # the same sources as JSON, for scripts; asks nothing
+```
+
+The screen lists signed-in accounts first, then providers you are not signed in
+to, then on-premises and bare metal (Linux servers over SSH). Pick one by
+number. Picking an expired session, or a provider you are not signed in to,
+runs that provider's own sign-in (`aws sso login`, `az login`,
+`gcloud auth login`, `oci session authenticate`, `doctl auth init`) with your
+terminal handed over, then reads the logins again. Off a terminal, or with
+`--no-input`, the screen is printed once and nothing else runs.
+
+What you pick decides the next stage:
+
+- **A Kubernetes context** is the source cluster. You pick the destination from
+  your other contexts and name the namespace, and it goes on to the
+  [namespace move](#migrating-a-kubernetes-namespace): it reads both clusters,
+  shows the plan and writes nothing until you type `yes`. Answer anything else
+  and it prints the `--migrate k8s` command to apply the same plan later.
+- **Linux servers** asks for a hosts file or a list of hosts and runs the
+  read-only [SSH inventory](#ssh-mode-linux-servers-anywhere).
+- **A cloud account** (AWS, Azure, Google Cloud, Oracle, DigitalOcean,
+  Hetzner) is noted, and the run ends there for now: Build the move, the
+  stage that would use it, is not in this build yet.
+
+The mode flags below run one stage directly with no screen, for scripts and CI.
+
+It borrows the sessions already on the machine and stores nothing:
+
+- **It reads the CLIs' own files and never writes to them.** It reads only the
+  facts it shows: profile, subscription, configuration and context names,
+  account IDs, regions, and expiry times. Where a file also holds a token or
+  key, it notes only that one is there. No credential is printed, written to
+  the JSON or kept in memory past the read; a test checks this.
+- **By default it makes no network calls.** The only program it runs is
+  `kubectl config view -o json`, which prints the kubeconfig with credentials
+  redacted. Every session records its evidence: the file or command it came
+  from, how it was read, and the file's age.
+- **`--check` asks each provider.** It runs one read-only call per session
+  through the provider's CLI (`aws sts get-caller-identity`,
+  `az account get-access-token`, `gcloud auth print-access-token`,
+  `oci session validate` or `oci os ns get`, `doctl account get`,
+  `hcloud location list`, `kubectl version`). Where the only proof of a
+  working login is a token, the token goes straight to the null device and is
+  never read.
+
+| Provider | What it reads | Expiry known without `--check` |
+| --- | --- | --- |
+| AWS | `~/.aws/config`, `~/.aws/credentials` (or `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`), the SSO token cache's expiry, `AWS_ACCESS_KEY_ID` | SSO profiles, temporary keys that record an expiry |
+| Azure | `~/.azure/azureProfile.json` (or `AZURE_CONFIG_DIR`), the account list in `msal_token_cache.json` | Signed-out users |
+| Google Cloud | gcloud configurations, the accounts under `legacy_credentials`, application default credentials | Signed-out accounts |
+| Oracle Cloud | `~/.oci/config` (or `OCI_CLI_CONFIG_FILE`), the expiry claim of a session token | Session tokens |
+| DigitalOcean | doctl's `config.yaml`, `DIGITALOCEAN_ACCESS_TOKEN` | Contexts with no token |
+| Hetzner Cloud | hcloud's `cli.toml` (or `HCLOUD_CONFIG`), `HCLOUD_TOKEN` | Contexts with no token |
+| Kubernetes | `kubectl config view -o json` | Contexts whose exec plugin signs in through an expired cloud login |
+
+A session shows as active (confirmed, or holding an expiry still in the
+future), not checked (configured; only the provider can say if it still
+works), expired (sign in again) or could not check (`--check` could not reach
+the provider or cluster).
 
 ## SSH mode (Linux servers anywhere)
 

@@ -112,7 +112,7 @@ func runMigrate(ctx context.Context, args []string, plan bool, stdin io.Reader) 
 		answer, _ := bufio.NewReader(stdin).ReadString('\n')
 		if strings.TrimSpace(strings.ToLower(answer)) != "yes" {
 			u.Blank()
-			return errReported{errors.New("not applied")}
+			return errReported{errNotApplied}
 		}
 	}
 	if err := k8s.WriteBundle(dir, p); err != nil {
@@ -132,6 +132,10 @@ func runMigrate(ctx context.Context, args []string, plan bool, stdin io.Reader) 
 	}
 	return nil
 }
+
+// errNotApplied means the engineer did not type yes at the confirmation, so
+// nothing was written.
+var errNotApplied = errors.New("not applied")
 
 // errIssues means the migration ran but something needs attention (a volume
 // not copied or not verified, a workload not ready). It exits with code 3.

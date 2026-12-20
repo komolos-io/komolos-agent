@@ -1,11 +1,16 @@
-// komolos-agent is the customer-side komolos binary. What it does is chosen by
-// a mode flag: --collect ssh inventories Linux servers anywhere into one JSON
-// file, read-only; --migrate k8s moves a Kubernetes namespace to another
-// cluster, reading the source and writing only to the destination you name.
+// komolos-agent is the customer-side komolos binary. Run with no mode flag it
+// starts the guided flow: Choose source lists the cloud and Kubernetes logins
+// already on this machine (and Linux servers over SSH), and the source picked
+// there feeds the next stage. The mode flags run one stage directly, for
+// scripts: --collect ssh inventories Linux servers into one JSON file,
+// read-only; --migrate k8s moves a Kubernetes namespace to another cluster,
+// reading the source and writing only to the destination you name.
 //
-// Every mode runs once and exits. It contacts only the SSH targets or the
-// Kubernetes clusters you name and sends nothing to komolos.
+// It contacts only the SSH targets or the Kubernetes clusters you name (and,
+// with --check, each provider's own CLI) and sends nothing to komolos.
 //
+//	komolos-agent                                      # start here: choose a source, then go on
+//	komolos-agent --json                               # the same sources as JSON, for scripts
 //	komolos-agent --reads ssh --targets hosts.txt      # show the exact commands, run nothing
 //	komolos-agent --collect ssh --targets hosts.txt    # Linux servers over SSH
 //	komolos-agent --print-wrapper > komolos-discover   # script for target servers
@@ -38,9 +43,15 @@ var version = "dev"
 //go:embed komolos-discover.sh
 var wrapper []byte
 
-const usage = `komolos-agent: customer-side komolos tasks. Each one runs once and exits.
+const usage = `komolos-agent: customer-side komolos tasks.
 
-Usage:
+Start here:
+  komolos-agent [--check] [--kubeconfig FILE]   choose a source from the cloud and Kubernetes logins
+                                                already on this machine (or Linux servers over SSH),
+                                                then go on to the next stage with it
+  komolos-agent --json [--check]                the same sources as JSON, for scripts; asks nothing
+
+Run one stage directly, for scripts:
   komolos-agent --collect ssh (--targets FILE | --host [USER@]HOST[:PORT] ...) [options] [-o FILE]
                                                 inventory Linux servers, read-only
   komolos-agent --reads ssh (--targets FILE | --host ...)
@@ -53,19 +64,26 @@ Usage:
   komolos-agent --print-wrapper                 the script target servers run
   komolos-agent --version
 
-The mode flag comes first; the options for that mode follow it.
+A mode flag comes first; the options for that mode follow it.
 Files stay on this machine. Nothing is sent to komolos.
 Run "komolos-agent --collect ssh -h" (and so on) for the options of each mode.
 `
 
 // splitMode reads the mode flag, which must be the first argument, so that a
 // mode's own options (--region, --host, ...) can follow it unchanged. It
-// accepts "--collect ssh" and "--collect=ssh".
+// accepts "--collect ssh" and "--collect=ssh". No arguments, or options of
+// the guided flow only, give mode "start".
 func splitMode(args []string) (mode, target string, rest []string, err error) {
-	if len(args) == 0 || !strings.HasPrefix(args[0], "-") {
-		return "", "", nil, errors.New("start with a mode flag such as --collect")
+	if len(args) == 0 {
+		return "start", "", nil, nil
+	}
+	if !strings.HasPrefix(args[0], "-") {
+		return "", "", nil, fmt.Errorf("unexpected argument %q", args[0])
 	}
 	mode, target, hasValue := strings.Cut(strings.TrimLeft(args[0], "-"), "=")
+	if startFlags[mode] {
+		return "start", "", args, nil
+	}
 	rest = args[1:]
 	switch mode {
 	case "collect", "reads", "plan", "migrate":
@@ -100,6 +118,8 @@ func main() {
 	defer stop()
 
 	switch mode {
+	case "start":
+		err = runStart(ctx, rest)
 	case "collect":
 		err = runSSH(ctx, rest)
 	case "reads":
