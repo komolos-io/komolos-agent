@@ -18,7 +18,7 @@ import (
 )
 
 // SchemaVersion is bumped whenever a field is added, removed or changes meaning.
-const SchemaVersion = "0.3"
+const SchemaVersion = "0.4"
 
 // MaxBytes is the largest document the collector writes or reads back.
 const MaxBytes = 10 << 20
@@ -60,6 +60,7 @@ type Host struct {
 	Mounts         []Mount          `json:"mounts"`
 	Disks          []Disk           `json:"disks"`
 	Containers     []Container      `json:"containers"`
+	Databases      []Database       `json:"databases"`
 }
 
 type OSInfo struct {
@@ -120,6 +121,21 @@ type Container struct {
 	Image string `json:"image"`
 	Name  string `json:"name"`
 	Ports string `json:"ports,omitempty"`
+}
+
+// Database is a database engine found on a host from evidence the collector
+// already has (processes, packages, running services, listening ports,
+// container images). No database is connected to. Evidence lists what the
+// finding rests on, for example "process:postgres" or "port:5432".
+type Database struct {
+	Engine     string   `json:"engine"`  // postgresql, mysql, mariadb, oracle, sqlserver, mongodb
+	Status     string   `json:"status"`  // running, installed, port_only (owner of the port unknown)
+	Runtime    string   `json:"runtime"` // host or container
+	Container  string   `json:"container,omitempty"`
+	Version    string   `json:"version,omitempty"` // package version or image tag; empty when unknown
+	Ports      []int    `json:"ports,omitempty"`
+	DataMounts []string `json:"data_mounts,omitempty"` // mount points dedicated to the engine's data
+	Evidence   []string `json:"evidence"`
 }
 
 // ---------- reading, writing, checking ----------
@@ -207,8 +223,8 @@ func Summary(w io.Writer, inv *Inventory) {
 	fmt.Fprintf(w, "provider:     %s\n", inv.Provider)
 	fmt.Fprintf(w, "collected at: %s\n", inv.CollectedAt.Format(time.RFC3339))
 	for _, h := range inv.Hosts {
-		fmt.Fprintf(w, "  host %-20s %s, listeners=%d services=%d packages=%d containers=%d\n",
-			h.Address, h.OS.PrettyName, len(h.Listeners), len(h.Services), len(h.Packages), len(h.Containers))
+		fmt.Fprintf(w, "  host %-20s %s, listeners=%d services=%d packages=%d containers=%d databases=%d\n",
+			h.Address, h.OS.PrettyName, len(h.Listeners), len(h.Services), len(h.Packages), len(h.Containers), len(h.Databases))
 	}
 	if len(inv.Gaps) == 0 {
 		fmt.Fprintln(w, "gaps:         none")

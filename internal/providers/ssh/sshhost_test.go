@@ -117,6 +117,15 @@ func TestParse(t *testing.T) {
 	if len(gaps) != 1 || gaps[0].Code != "unavailable:containers" {
 		t.Errorf("gaps: %+v", gaps)
 	}
+	// The database is derived from the same wrapper output: no extra keyword.
+	if len(h.Databases) != 1 {
+		t.Fatalf("databases: %+v", h.Databases)
+	}
+	d := h.Databases[0]
+	if d.Engine != "postgresql" || d.Status != "running" || d.Runtime != "host" ||
+		d.Version != "14.11-0ubuntu0.22.04.1" || len(d.Ports) != 1 || d.Ports[0] != 5432 {
+		t.Errorf("database: %+v", d)
+	}
 }
 
 func TestParseFailedAndMissingSections(t *testing.T) {

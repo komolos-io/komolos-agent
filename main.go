@@ -187,6 +187,7 @@ func finish(inv *inventory.Inventory, path string) error {
 		}
 		u.Row(ui.Item, h.Address, fmt.Sprintf("%s  ·  %d services  ·  %d listening ports", desc, len(h.Services), len(h.Listeners)))
 	}
+	printDatabases(u, inv)
 	if len(inv.Gaps) > 0 {
 		u.Blank()
 		const show = 6
@@ -203,6 +204,47 @@ func finish(inv *inventory.Inventory, path string) error {
 	u.Text("Nothing was sent. The file stays on this machine.")
 	u.Blank()
 	return nil
+}
+
+// printDatabases lists the database engines found, one row each, so the
+// customer sees what a database migration would cover without opening the file.
+func printDatabases(u *ui.UI, inv *inventory.Inventory) {
+	var rows [][2]string
+	var unconfirmed int
+	for _, h := range inv.Hosts {
+		for _, d := range h.Databases {
+			parts := []string{d.Engine}
+			if d.Version != "" {
+				parts[0] += " " + d.Version
+			}
+			where := "on host"
+			if d.Runtime == "container" {
+				where = "container " + d.Container
+			}
+			parts = append(parts, d.Status, where)
+			if len(d.Ports) > 0 {
+				ports := make([]string, len(d.Ports))
+				for i, p := range d.Ports {
+					ports[i] = fmt.Sprintf(":%d", p)
+				}
+				parts = append(parts, strings.Join(ports, " "))
+			}
+			if d.Status == "port_only" {
+				unconfirmed++
+			}
+			rows = append(rows, [2]string{h.Address, strings.Join(parts, "  ·  ")})
+		}
+	}
+	if len(rows) == 0 {
+		return
+	}
+	u.Section("Databases")
+	for _, r := range rows {
+		u.Row(ui.Item, r[0], r[1])
+	}
+	if unconfirmed > 0 {
+		u.Text("port_only: something listens on a database port, but the owner was not visible to the discovery account.")
+	}
 }
 
 // hostCounter turns the SSH collector's per-host progress lines into a live

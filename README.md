@@ -351,6 +351,30 @@ Unknown host keys are refused unless `--accept-new-host-keys` is passed.
 | `mounts`, `disks` | `df -P -T -B1`, `lsblk -d` | |
 | `containers` | `sudo -n docker ps --format ...` | only with the sudoers line above |
 
+### Databases it recognises
+
+From the same output, with no extra keyword, no database login and no new
+access, the collector lists the database engines on each server under
+`hosts[].databases`, so the customer never has to say which engine they run:
+
+| Engine | Recognised by |
+|---|---|
+| PostgreSQL | `postgres` process, `postgresql-NN` / `postgresqlNN-server` package, `postgresql*.service`, port 5432, `postgres` / `postgis` / `timescaledb` images |
+| MySQL | `mysqld` process, `mysql-server` / `mysql-community-server` / Percona server package, `mysql(d).service`, port 3306, `mysql` / `percona` images |
+| MariaDB | `mariadbd` process, `mariadb-server` package, `mariadb.service`, `mariadb` image; MySQL-named processes on a host with a MariaDB package count as MariaDB |
+| Oracle | `ora_pmon_*` and `tnslsnr` processes (Oracle is usually installed without a package), `oracle-database-ee/se2/xe/free` package, port 1521, Oracle registry and `gvenzl/oracle-*` images |
+| SQL Server | `sqlservr` process, `mssql-server` package and service, port 1433, `mssql/server` image |
+| MongoDB | `mongod` process, `mongodb-org-server` package, `mongod.service`, port 27017, `mongo` image |
+
+Each finding has a `status`: `running` (a process, running service or
+container was seen), `installed` (a server package only) or `port_only`
+(something listens on the engine's default port, but the discovery account
+cannot see who owns it; reported, not guessed). It also lists its `evidence`,
+the version from the package or image tag, its ports, and any mount point
+dedicated to its data (for example `/var/lib/postgresql`), which sizes the
+data to move. Client packages, exporters and poolers such as `pgbouncer` do
+not count. A database in a container is reported once, as the container.
+
 The collector also redacts secret-looking text (credentials in URLs, AWS keys,
 tokens, `password=` pairs, private keys) from every free-text field before
 writing the file.
@@ -451,8 +475,14 @@ for the copy, or use `--skip-data`.
 - **Volume data is copied live**, from a running pod that mounts it, so it is
   crash-consistent rather than transactionally consistent. The report compares
   file count and total size on both sides and says `changed-during-copy` if the
-  app wrote during the copy. For databases, dump and restore, or stop writes
-  first.
+  app wrote during the copy.
+- **Database volumes are not file-copied.** A running database rewrites its
+  files in place, so a tar of them is not a usable database, and the file-count
+  check cannot tell (sizes often stay the same). A claim mounted by a database
+  container (PostgreSQL, MySQL, MariaDB, Oracle, SQL Server, MongoDB images) is
+  created empty and reported, with the engine in `report.json`. Move its data
+  with the database's own tools, or stop the database and pass
+  `--copy-database-volumes`.
 - **The source container needs `tar`** (and `sh`, `find`, `wc` for the check).
   Most images have them; distroless images do not, and their volumes are
   reported as not copied.

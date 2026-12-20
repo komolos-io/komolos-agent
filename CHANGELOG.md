@@ -36,6 +36,15 @@
   terminals on the same folder can save at once; parts saved elsewhere show
   in the jobs panel.
 - Exit status 4 when a Kubernetes copy was planned but not applied.
+- `--collect ssh` lists the database engines on each server
+  (`hosts[].databases`: PostgreSQL, MySQL, MariaDB, Oracle, SQL Server,
+  MongoDB), with status, version, ports, data mount points and the evidence
+  each finding rests on. It is derived from what the wrapper already reports:
+  no new keyword, no database login, and installed wrappers need no update.
+- `--migrate k8s` no longer tar-copies a volume mounted by a database
+  container, because a file copy of a live database is not consistent and the
+  file-count check cannot detect it. The claim is created empty and reported;
+  `--copy-database-volumes` copies it when the database is stopped.
 - The mode flags (`--collect`, `--reads`, `--plan`, `--migrate`) still run one
   stage directly, for scripts and CI.
 
@@ -56,7 +65,8 @@
 
 - `--plan ssh` is now `--reads ssh`. `--plan` now means the migration plan
   (`--plan k8s`).
-- Inventory schema 0.3: the `aws` section is gone.
+- Inventory schema 0.4: the `aws` section is gone and each host lists its
+  databases.
 
 ## v0.2.0 (2026-11-19)
 

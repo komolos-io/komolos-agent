@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/komolos-io/komolos-agent/internal/dbdetect"
 	"github.com/komolos-io/komolos-agent/internal/inventory"
 	"github.com/komolos-io/komolos-agent/internal/redact"
 )
@@ -101,6 +102,8 @@ func Parse(address, out string) (inventory.Host, []inventory.Gap) {
 	h.Mounts = parseMounts(get("mounts"))
 	h.Disks = parseDisks(get("disks"))
 	h.Containers = parseContainers(get("containers"))
+	// Databases are derived from the sections above; nothing more is read.
+	h.Databases = dbdetect.Host(&h)
 	return h, gaps
 }
 
