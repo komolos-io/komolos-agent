@@ -9,7 +9,9 @@ import (
 )
 
 // The Komolos palette: deep teal to aqua, green for done, amber for "needs
-// you", coral for failures. The same colours as line mode.
+// you", coral for failures. The same colours as line mode. Orange-red
+// (cFinal) is kept for the point of no return, such as the cutover
+// question, and is used for nothing else.
 var (
 	cTeal   = lipgloss.Color("37")
 	cAqua   = lipgloss.Color("44")
@@ -17,8 +19,9 @@ var (
 	cGreen  = lipgloss.Color("42")
 	cAmber  = lipgloss.Color("214")
 	cRed    = lipgloss.Color("203")
-	cDim    = lipgloss.Color("245")
-	cFaint  = lipgloss.Color("239")
+	cDim    = lipgloss.Color("250")
+	cFaint  = lipgloss.Color("242")
+	cFinal  = lipgloss.Color("202")
 	cBright = lipgloss.Color("255")
 
 	gradient = []lipgloss.Color{"23", "30", "37", "44", "51", "44", "37", "30"}
@@ -36,6 +39,7 @@ var (
 	sRed     = lipgloss.NewStyle().Foreground(cRed)
 	sCursor  = lipgloss.NewStyle().Foreground(cAqua).Bold(true)
 	sBar     = lipgloss.NewStyle().Foreground(cTeal)
+	sFinal   = lipgloss.NewStyle().Foreground(cFinal).Bold(true)
 )
 
 var spinner = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}

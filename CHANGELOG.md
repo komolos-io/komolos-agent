@@ -70,12 +70,26 @@
   Kubernetes (one database, no blocking check): after listing every change
   and asking you to type the source database's name, the destination creates
   the database if needed, loads the schema and subscribes to the source, which
-  copies every row straight to it and keeps it in sync; on `yes` the source is
-  set read-only and its other sessions ended, sequences move, the
+  copies every row straight to it and keeps it in sync; on `cutover
+  <database>` the source is set read-only and its other sessions ended, sequences move, the
   subscription stops and row counts are compared. The source stays read-only
   as the fallback, with its undo printed and saved under `run:` in
   `komolos.yaml`. Stopping, `Ctrl-C` or a failure before the destination opens
   removes what the copy made and turns writes back on.
+- The PostgreSQL cutover fails closed: a pre-flight (lag, tables ready,
+  source sessions, sequences, a destination test write, TLS, engine
+  versions, run lease) runs before the question and holds it back while a
+  check fails; only `cutover <database>` cuts over, `abort` or `Ctrl-C` stops
+  and undoes, anything else is refused and changes nothing.
+- Each server run has an ID and an owner (`user@host pid N`), shown on screen,
+  saved under `run:` and written on the source's publication as a lease, so
+  a second run against the same database stops at the checks instead of
+  replacing the first run's publication.
+- The full-screen view masks users and hosts in connection strings and
+  addresses (`ctrl+r` shows them), never shows a password, shows one status
+  per job, gives the point of no return its own colour and border, keeps
+  workspace paths out of the header and status bar, and raises the contrast
+  of grey text.
 - The live PostgreSQL copy moved into `internal/pglive`, shared by
   `--migrate k8s` and the server run; the Kubernetes path behaves as before.
 - New checks: the source user must be a superuser, the destination user must
@@ -88,6 +102,10 @@
 - Running a whole-server database plan, starting a new destination database
   on Kubernetes or a VM, node agents for servers and for databases that cannot
   reach each other, moving a whole cluster, and picking a cloud account.
+- Private network paths (VPC peering, private link) and key management (KMS)
+  checks for the copy, resuming a copy after `Ctrl-C`, pausing replication,
+  a run log view and a schema diff view. Line mode (`--plain`) does not mask
+  addresses.
 
 ### Removed
 

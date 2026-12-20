@@ -32,8 +32,9 @@ type term interface {
 // lineTerm is the guided flow on a plain terminal, a pipe or with NO_COLOR:
 // numbered choices and typed answers.
 type lineTerm struct {
-	u  *ui.UI
-	in *bufio.Reader
+	u   *ui.UI
+	in  *bufio.Reader
+	eof bool
 }
 
 func newLineTerm(u *ui.UI, in io.Reader) *lineTerm {
@@ -54,8 +55,16 @@ func (l *lineTerm) Start(label, s string) ui.Progress { return l.u.StartFlow(lab
 
 func (l *lineTerm) Ask(q, hint string) string {
 	l.u.Ask(q, hint)
-	return readLine(l.in)
+	line, err := l.in.ReadString('\n')
+	if err != nil {
+		l.eof = true
+	}
+	return strings.TrimSpace(line)
 }
+
+// Closed reports whether the answers ran out: input ended, so a question
+// asked again would get no answer.
+func (l *lineTerm) Closed() bool { return l.eof }
 
 // Pick prints the options numbered and reads a number or an option's label.
 func (l *lineTerm) Pick(q, hint string, opts []ui.Option) (int, string) {

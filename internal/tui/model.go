@@ -88,6 +88,8 @@ type Model struct {
 	flash     string
 	flashAt   time.Time
 	quitArmed bool
+	// showAddr shows users and hosts in full (ctrl+r); passwords never.
+	showAddr bool
 }
 
 type input struct {
@@ -333,6 +335,14 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	}
 	switch s {
+	case "ctrl+r":
+		m.showAddr = !m.showAddr
+		if m.showAddr {
+			m.setFlash("Users and hosts shown in full; ctrl+r hides them again. Passwords are never shown.")
+		} else {
+			m.setFlash("Users and hosts shortened again.")
+		}
+		return m, nil
 	case "tab", "shift+tab":
 		m.cycle(s == "tab")
 		return m, nil

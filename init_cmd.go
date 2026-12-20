@@ -624,7 +624,7 @@ func (f *flow) database(prefill string) error {
 		if canRun, why = runnable(src, dst, wholeServer, checks); !canRun {
 			next = why
 		} else {
-			next = "Ready to run. Starting the copy lists every change it makes and asks you to type the source database's name; cutting over asks for yes."
+			next = "Ready to run. Starting the copy lists every change it makes and asks you to type the source database's name; cutting over asks you to type cutover and the name."
 		}
 	case 2:
 		ctxName, ns := f.namespace()

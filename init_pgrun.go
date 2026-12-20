@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"os/user"
 	"slices"
 	"strconv"
 	"strings"
@@ -137,11 +141,16 @@ func (f *flow) runPostgres(src, dst dbcheck.Side, createDB bool) error {
 	}
 	endpoint := net.JoinHostPort(host, strconv.Itoa(port))
 
-	f.t.Text("Nothing has changed yet. Starting the copy makes these changes and no others:")
+	id, owner := newRunID(), runOwner()
+	if r, ok := f.t.(interface{ SetRun(string) }); ok {
+		r.SetRun("run " + id + " · " + owner)
+	}
+	f.t.Row(ui.Item, "run", id+" · "+owner)
+	f.t.Text("Nothing has changed yet. Starting the copy makes only these changes; komolos.yaml keeps the undo for each:")
 	for _, c := range runChanges(db, dst, createDB) {
 		f.t.Row(ui.Item, c[0], c[1])
 	}
-	f.t.Text("The destination pulls rows straight from the source at " + endpoint + ", not through this machine; only the schema passes through it.")
+	f.t.Text("The destination pulls rows straight from the source at " + endpoint + "; only the schema passes through this machine.")
 	f.t.Blank()
 	if f.ask("Type the source database's name ("+db+") to start the copy", "anything else stops here, with nothing changed") != db {
 		return f.stop("The copy was not started. Nothing was changed.")
@@ -157,7 +166,8 @@ func (f *flow) runPostgres(src, dst dbcheck.Side, createDB bool) error {
 		return f.stop("The copy was not started. Nothing was changed.")
 	}
 
-	run := &workspace.Run{Started: time.Now().UTC(), Result: "failed", Endpoint: endpoint}
+	started := time.Now().UTC()
+	run := &workspace.Run{ID: id, Owner: owner, Started: started, Result: "failed", Endpoint: endpoint}
 	f.part.Run = run
 	record := func(stage string, c *pglive.Copy) error {
 		if c != nil {
@@ -180,7 +190,8 @@ func (f *flow) runPostgres(src, dst dbcheck.Side, createDB bool) error {
 
 	c := &pglive.Copy{Source: srcConn, Dest: dstConn, Name: src.Target.String(), Database: db,
 		Endpoint:    func(context.Context) (string, int, error) { return host, port, nil },
-		ConnOptions: connOptions(src.Target), Out: f.t}
+		ConnOptions: connOptions(src.Target), Out: f.t,
+		Lease: id + " by " + owner + " since " + started.Format("2006-01-02T15:04:05Z")}
 
 	l := f.t.Start("Source", "reading what the copy needs, read-only")
 	warns, err := c.Check(f.ctx)
@@ -190,7 +201,7 @@ func (f *flow) runPostgres(src, dst dbcheck.Side, createDB bool) error {
 		_ = record(workspace.StagePlan, nil)
 		return f.stop("Nothing was changed on the source.")
 	}
-	l.Done(ui.OK, "wal_level logical  ·  "+ui.Bytes(c.SourceBytes)+" of tables")
+	l.Done(ui.OK, "wal_level logical  ·  "+ui.Bytes(c.SourceBytes)+" of tables  ·  no other run holds it")
 	for _, w := range warns {
 		f.t.Note(ui.Warn, w)
 	}
@@ -208,16 +219,19 @@ func (f *flow) runPostgres(src, dst dbcheck.Side, createDB bool) error {
 	}
 
 	f.t.Section("Cut over")
-	f.t.Text("The destination is in sync and keeps up with every write to the source. Cutting over:")
-	f.t.Row(ui.Item, "1", "sets "+db+" read-only on the source and ends its other sessions, so the app's writes stop there")
-	f.t.Row(ui.Item, "2", "waits until the destination has every change, then moves the sequences and stops the subscription")
-	f.t.Row(ui.Item, "3", "compares row counts table by table; you then point the app at "+dst.Target.String())
-	f.t.Text("If any step fails before the destination opens, writes go back on at the source on their own.")
-	if !strings.EqualFold(f.ask("Type yes to cut over", "anything else stops the copy and removes what it made on the source"), "yes") {
+	f.t.Text("In sync: the destination keeps up with every write. Cutting over sets " + db + " read-only on the source, ends its other sessions, drains, moves sequences and compares row counts. If a step fails before the destination opens, writes come back on at the source.")
+	switch f.cutoverGate(c, db) {
+	case gateAbort:
 		f.undoCopy(c, srcConn, false)
 		run.Result = "stopped"
 		_ = record(workspace.StageSync, c)
 		return f.stop("Not cut over. The subscription and what the copy made on the source were removed, and the source takes writes as before. The destination keeps the rows copied so far, no longer in sync; empty it before running again.")
+	case gateInterrupted:
+		f.t.Note(ui.Fail, "stopped at the cutover question: interrupted (Ctrl-C), or no more input")
+		f.undoCopy(c, srcConn, false)
+		run.Result, run.Error = "stopped", "interrupted at the cutover question"
+		_ = record(workspace.StageSync, c)
+		return f.stop("Not cut over. What the copy made on the source was removed and the source takes writes as before.")
 	}
 
 	paused := false
@@ -291,20 +305,116 @@ func (f *flow) runPostgres(src, dst dbcheck.Side, createDB bool) error {
 	return nil
 }
 
-// runChanges lists what starting the copy changes, where, and how it is
-// undone: the source's first.
+// runChanges lists what starting the copy changes, where: one line for
+// what is made and removed again, one for what is kept, on each side.
 func runChanges(db string, dst dbcheck.Side, createDB bool) [][2]string {
-	out := [][2]string{
-		{"source", "role " + pglive.ReplRole + ": LOGIN REPLICATION, read access to the tables, a password made for this run (never shown or saved). Removed at the end; by hand: DROP OWNED BY " + pglive.ReplRole + "; DROP ROLE " + pglive.ReplRole + ";"},
-		{"source", "publication " + pglive.PubName + " for every table in " + db + ". Removed at the end; by hand: DROP PUBLICATION " + pglive.PubName + ";"},
-		{"source", "replication slot " + pglive.SubName + ", made by the subscription and removed with it"},
-		{"source", "only after you type yes to cut over: " + db + " set read-only and its other sessions ended. Kept as the fallback; undo: ALTER DATABASE " + pglive.QuoteIdent(db) + " RESET default_transaction_read_only;"},
+	made := "database " + db + ", empty, then "
+	if !createDB {
+		made = ""
 	}
-	if createDB {
-		out = append(out, [2]string{"destination", "create database " + db})
+	return [][2]string{
+		{"source", "role " + pglive.ReplRole + " (replicate, read tables; password made for this run, never shown or saved), publication " + pglive.PubName + ", replication slot " + pglive.SubName + ". All removed at the end."},
+		{"source", "at cutover only: " + db + " set read-only and its other sessions ended. Kept as the fallback."},
+		{"destination", made + "the source's schema and subscription " + pglive.SubName + " in " + dst.Target.String() + ". The subscription is removed at cutover."},
 	}
-	return append(out,
-		[2]string{"destination", "the source's schema, then subscription " + pglive.SubName + " in " + dst.Target.String()})
+}
+
+type gate int
+
+const (
+	gateCutover gate = iota
+	gateAbort
+	gateInterrupted
+)
+
+// cutoverGate reads the pre-flight and asks for the cutover. It fails
+// closed: only "cutover <db>" cuts over, only "abort" stops the copy; Enter
+// reads the pre-flight again, and anything else is refused and asked again,
+// with nothing changed. A failing pre-flight check holds the question back.
+func (f *flow) cutoverGate(c *pglive.Copy, db string) gate {
+	want := "cutover " + db
+	for {
+		facts := c.Preflight(f.ctx)
+		if f.ctx.Err() != nil {
+			return gateInterrupted
+		}
+		l := f.t.Start("Pre-flight", "reading lag, sessions, sequences, a test write, TLS, versions")
+		l.Done(ui.OK, time.Now().Format("15:04:05"))
+		for _, x := range facts {
+			f.t.Row(x.Mark, x.Key, x.Value)
+		}
+		var a string
+		if pglive.Blocked(facts) {
+			a = f.ask("Cutover is held back until every check above passes",
+				"Enter: check again  ·  abort: stop the copy and remove what it made  ·  nothing else does anything")
+		} else {
+			a = f.askFinal("Type "+want+" to cut over",
+				"Point of no return: writes on the source stop. Enter: check again  ·  abort or Ctrl-C: stop the copy, writes stay on at the source, what it made is removed  ·  anything else is refused")
+		}
+		a = strings.TrimSpace(a)
+		closed := false
+		if c, ok := f.t.(interface{ Closed() bool }); ok {
+			closed = c.Closed()
+		}
+		switch {
+		case f.ctx.Err() != nil || closed && a == "":
+			return gateInterrupted
+		case a == want && !pglive.Blocked(facts):
+			return gateCutover
+		case strings.EqualFold(a, "abort"):
+			return gateAbort
+		case a == "":
+			continue
+		case a == want:
+			f.t.Note(ui.Warn, "Not cut over: a check above failed. Nothing changed; the copy keeps running.")
+			continue
+		}
+		f.t.Note(ui.Warn, fmt.Sprintf("%q is not %q or abort. Nothing changed; the copy keeps running.", a, want))
+	}
+}
+
+// askFinal asks the question that cannot be taken back, marked as such
+// where the screen can show it.
+func (f *flow) askFinal(q, hint string) string {
+	if a, ok := f.t.(interface{ AskFinal(q, hint string) string }); ok {
+		return a.AskFinal(q, hint)
+	}
+	return f.ask(q, hint)
+}
+
+// newRunID names one run: 8 hex digits.
+func newRunID() string {
+	b := make([]byte, 4)
+	if _, err := rand.Read(b); err != nil {
+		return strconv.FormatInt(time.Now().UnixNano()&0xffffffff, 16)
+	}
+	return hex.EncodeToString(b)
+}
+
+// runOwner is who runs this copy and where, for the run lease: user@host
+// pid N, with only characters a lease may hold.
+func runOwner() string {
+	name := "unknown"
+	if u, err := user.Current(); err == nil {
+		name = u.Username
+		if i := strings.LastIndexAny(name, `\/`); i >= 0 {
+			name = name[i+1:]
+		}
+	}
+	host, _ := os.Hostname()
+	clean := func(s string) string {
+		s = strings.Map(func(r rune) rune {
+			if r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_' {
+				return r
+			}
+			return -1
+		}, s)
+		if s == "" {
+			return "unknown"
+		}
+		return s[:min(len(s), 40)]
+	}
+	return clean(name) + "@" + clean(host) + " pid " + strconv.Itoa(os.Getpid())
 }
 
 // createDatabase creates db on the destination server, connecting to its

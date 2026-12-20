@@ -132,7 +132,8 @@ func TestAnswersReachTheFlowAndSecretsStayHidden(t *testing.T) {
 		t.Fatalf("options %v", p.options)
 	}
 	v := h.view()
-	if strings.Contains(v, secret) || !strings.Contains(v, "postgresql://app:•••@db1/shop") {
+	// The password is never shown; the user is shortened too (ctrl+r).
+	if strings.Contains(v, secret) || !strings.Contains(v, "postgresql://ap•••@db1/shop") {
 		t.Errorf("answer shown as typed:\n%s", v)
 	}
 	if !strings.Contains(v, "❯ 1") || !strings.Contains(v, "The whole server") {
@@ -170,13 +171,21 @@ func TestJobsRunSideBySide(t *testing.T) {
 		t.Fatalf("running %d, waiting %d", running, waiting)
 	}
 	v := h.view()
-	for _, want := range []string{"1 running", "1 need you", "Servers", "A database", "needs you"} {
+	for _, want := range []string{"1 running", "Servers", "A database", "needs you"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("missing %q in:\n%s", want, v)
 		}
 	}
+	// The header counts only the jobs not in view, so it doesn't repeat the
+	// pane's own badge.
+	if strings.Contains(v, "more needs you") {
+		t.Errorf("header repeats the job in view:\n%s", v)
+	}
 	// Tab moves between them without stopping either.
 	h.press("tab")
+	if v := h.view(); h.m.focus.job != db && !strings.Contains(v, "1 more needs you") {
+		t.Errorf("header does not count the job out of view:\n%s", v)
+	}
 	if h.m.focus.job == db {
 		t.Error("tab did not move")
 	}

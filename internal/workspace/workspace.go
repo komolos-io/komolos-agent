@@ -80,6 +80,11 @@ type Part struct {
 // Run is one run of a database plan: what it measured, what it left on the
 // source, and how to undo that. Never a password.
 type Run struct {
+	// ID names this run; Owner is who ran it, where: "timi@laptop pid 4242".
+	// The same two are written on the source's publication while the copy
+	// runs, so a second run against the database sees whose copy it is.
+	ID       string    `json:"id,omitempty"`
+	Owner    string    `json:"owner,omitempty"`
 	Started  time.Time `json:"started"`
 	Finished time.Time `json:"finished,omitempty"`
 	// Result is "moved", "stopped" or "failed".

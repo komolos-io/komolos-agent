@@ -112,8 +112,13 @@ type Copy struct {
 	// ConnOptions are added to the subscription's connection string, such
 	// as sslmode=require.
 	ConnOptions map[string]string
-	Poll        time.Duration
-	Out         Out
+	// Lease names this run on the source's publication while it runs
+	// ("3f9a1c2b by timi@laptop pid 4242 since ..."), so a second run against
+	// the same database stops instead of replacing this one. Empty writes
+	// none. See SafeLease for what it may hold.
+	Lease string
+	Poll  time.Duration
+	Out   Out
 	Result
 
 	password string
@@ -150,6 +155,15 @@ func (e RLSError) Error() string {
 		e.Name, strings.Join(e.Tables, ", "))
 }
 
+// LeaseError is Check's answer when another run's copy holds the source's
+// publication: replacing it would break that copy.
+type LeaseError struct{ Name, Holder string }
+
+func (e LeaseError) Error() string {
+	return fmt.Sprintf("another komolos run is copying %s: run %s. Stop it there first. If that run is gone, remove what it left: on the source DROP PUBLICATION %s; DROP OWNED BY %s; DROP ROLE %s; and on its destination DROP SUBSCRIPTION %s;",
+		e.Name, e.Holder, PubName, ReplRole, ReplRole, SubName)
+}
+
 // Check reads what the copy needs from the source, read-only. Warnings are
 // things the copy works around or the engineer should know.
 func (c *Copy) Check(ctx context.Context) (warns []string, err error) {
@@ -168,6 +182,16 @@ func (c *Copy) Check(ctx context.Context) (warns []string, err error) {
 	c.SourceBytes, _ = strconv.ParseInt(size, 10, 64)
 	if rls, err := c.Source.Query(ctx, sqlRLSTables); err == nil && rls != "" {
 		return nil, RLSError{c.Name, SplitLines(rls)}
+	}
+	if c.Lease != "" && !SafeLease(c.Lease) {
+		return nil, errors.New("run lease holds characters the copy does not write: " + strconv.Quote(c.Lease))
+	}
+	if lease, err := c.Source.Query(ctx, sqlLease); err == nil {
+		if holder, ok := strings.CutPrefix(lease, "pub:komolos run "); ok && holder != c.Lease {
+			return nil, LeaseError{c.Name, holder}
+		} else if strings.HasPrefix(lease, "pub:") {
+			warns = append(warns, "a publication "+PubName+" left by an earlier copy is on the source; it is replaced when the copy starts")
+		}
 	}
 	if nopk, err := c.Source.Query(ctx, sqlNoPK); err == nil && nopk != "" {
 		warns = append(warns, "tables without a primary key replicate inserts only; updates and deletes to them fail during the copy: "+strings.Join(SplitLines(nopk), ", "))
@@ -298,6 +322,12 @@ func (c *Copy) startReplication(ctx context.Context) error {
 	if err := c.sourceChange(ctx, SQLCreatePublication); err != nil {
 		l.Done(ui.Fail, firstLine(err.Error()))
 		return fmt.Errorf("create publication on source: %w", err)
+	}
+	if c.Lease != "" {
+		if err := c.sourceChange(ctx, LeaseSQL(c.Lease)); err != nil {
+			l.Done(ui.Fail, firstLine(err.Error()))
+			return fmt.Errorf("mark the publication with this run: %w", err)
+		}
 	}
 	conn := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s connect_timeout=10", host, port, ReplRole, c.password, c.Database)
 	for _, k := range sortedKeys(c.ConnOptions) {

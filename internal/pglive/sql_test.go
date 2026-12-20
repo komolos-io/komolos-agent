@@ -68,3 +68,23 @@ func TestEndSessionsSparesReplication(t *testing.T) {
 		}
 	}
 }
+
+// The run lease is the one comment the copy writes on the source, and only
+// in a shape that cannot close the quote.
+func TestLeaseStatement(t *testing.T) {
+	ok := "1a2b3c4d by timi@laptop pid 42 since 2026-12-20T22:00:00Z"
+	if !SafeLease(ok) || !StatementAllowed(LeaseSQL(ok)) {
+		t.Fatalf("lease %q refused", ok)
+	}
+	for _, bad := range []string{"", "x'; DROP TABLE t; --", "a\nb", "über", strings.Repeat("a", 201)} {
+		if SafeLease(bad) || StatementAllowed(LeaseSQL(bad)) {
+			t.Errorf("lease %q accepted", bad)
+		}
+	}
+	if StatementAllowed(LeaseSQL(ok) + "; DROP TABLE t") {
+		t.Error("lease with a trailing statement accepted")
+	}
+	if StatementAllowed("COMMENT ON PUBLICATION other IS 'komolos run x'") {
+		t.Error("comment on another publication accepted")
+	}
+}

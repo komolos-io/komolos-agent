@@ -69,9 +69,12 @@ type answer struct {
 
 type prompt struct {
 	question, hint string
-	options        []ui.Option
-	reply          chan answer
-	seq            int
+	// final marks the question that cannot be taken back, drawn in the
+	// colour nothing else uses.
+	final   bool
+	options []ui.Option
+	reply   chan answer
+	seq     int
 }
 
 // Job is one piece of work in its own view. Its methods are called from the
@@ -85,6 +88,7 @@ type Job struct {
 	state     State
 	stage     string
 	partID    string
+	run       string
 	lines     []line
 	prompt    *prompt
 	asked     int
@@ -143,6 +147,23 @@ func (j *Job) Ask(q, hint string) string {
 		j.add(line{kind: kAnswer, label: q, value: MaskSecrets(a.text)})
 	}
 	return a.text
+}
+
+// AskFinal is Ask for the question that cannot be taken back, such as
+// cutting over.
+func (j *Job) AskFinal(q, hint string) string {
+	a := j.ask(&prompt{question: q, hint: hint, final: true})
+	if a.text != "" {
+		j.add(line{kind: kAnswer, label: q, value: MaskSecrets(a.text)})
+	}
+	return a.text
+}
+
+// SetRun names the run under way, with who runs it, for the status line.
+func (j *Job) SetRun(s string) {
+	j.mu.Lock()
+	j.run = s
+	j.mu.Unlock()
 }
 
 // Pick parks the job until the engineer picks one of opts in its view.
@@ -254,11 +275,11 @@ func (j *Job) finish(err error) {
 
 // snapshot is a copy of what the interface draws.
 type snapshot struct {
-	title, stage, partID, status, err string
-	state                             State
-	lines                             []line
-	prompt                            *prompt
-	started, ended, celebrate         time.Time
+	title, stage, partID, status, err, run string
+	state                                  State
+	lines                                  []line
+	prompt                                 *prompt
+	started, ended, celebrate              time.Time
 }
 
 // summary is the last result row, or "done".
@@ -274,7 +295,7 @@ func (s snapshot) summary() string {
 func (j *Job) snap() snapshot {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return snapshot{title: j.title, stage: j.stage, partID: j.partID, status: j.status, err: j.err, state: j.state,
+	return snapshot{title: j.title, stage: j.stage, partID: j.partID, status: j.status, err: j.err, run: j.run, state: j.state,
 		lines: append([]line(nil), j.lines...), prompt: j.prompt, started: j.started, ended: j.ended, celebrate: j.celebrate}
 }
 

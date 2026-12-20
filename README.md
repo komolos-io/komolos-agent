@@ -221,7 +221,7 @@ Where is the database?  db1.internal:5432
    engine's own replication (PostgreSQL: a publication on the source and a
    subscription on the destination; MySQL: clone, then replication), so no
    data passes through the machine running komolos-agent. Cutover waits for
-   your `yes`, and the source stays as the fallback. Whether the destination
+   you to type `cutover` and the database name, and the source stays as the fallback. Whether the destination
    can reach the source is checked from the destination when the copy starts;
    where they can't reach each other, a node agent next to the destination
    relays it, never this machine.
@@ -253,20 +253,31 @@ listens (outside Kubernetes), moving to another PostgreSQL server:
 ```text
 Copy
   Address the destination uses to reach the source?  Enter for db1.internal:5432
-  Nothing has changed yet. Starting the copy makes these changes and no others:
-  ·  source       role komolos_repl: LOGIN REPLICATION, read access to the tables, ...
-  ·  source       publication komolos_pub for every table in shop ...
-  ·  source       replication slot komolos_sub, made by the subscription and removed with it
-  ·  source       only after you type yes to cut over: shop set read-only ...
-  ·  destination  create database shop
-  ·  destination  the source's schema, then subscription komolos_sub in ...
+  ·  run                 351879a3 · timi@laptop pid 5418
+  Nothing has changed yet. Starting the copy makes only these changes; komolos.yaml keeps the undo for each:
+  ·  source       role komolos_repl (replicate, read tables; ...), publication komolos_pub, replication slot komolos_sub. All removed at the end.
+  ·  source       at cutover only: shop set read-only and its other sessions ended. Kept as the fallback.
+  ·  destination  database shop, empty, then the source's schema and subscription komolos_sub in ...
   Type the source database's name (shop) to start the copy › shop
+  ✓  Source              wal_level logical · 562.5 MB of tables · no other run holds it
   ✓  Schema              3 tables
   ✓  Replication         streaming from db1.internal:5432
   ✓  Copying rows        562.5 MB in 6s · 201 changes made during the copy
   ✓  Catching up         in sync · behind by 25.0 KB
 Cut over
-  Type yes to cut over › yes
+  ✓  Pre-flight          22:48:36
+  ✓  lag                 0 B behind (blocks over 67.1 MB)
+  ✓  replication         streaming · 3 of 3 tables ready
+  ·  source sessions     4 open · ended at cutover
+  ✓  sequences           2 on both sides · values move at cutover
+  ✓  destination write   test write accepted, rolled back
+  !  tls                 replication off · to source on · to destination on
+  ✓  versions            source 16.4 · destination 16.6
+  ✓  run lease           publication held by run 351879a3
+  Type cutover shop to cut over › yes
+  !  "yes" is not "cutover shop" or abort. Nothing changed; the copy keeps running.
+  ...pre-flight again...
+  Type cutover shop to cut over › cutover shop
   ✓  Pause writes        shop is read-only · other sessions ended
   ✓  Drain               every change applied
   ✓  Sequences           2 sequences moved · replication stopped
@@ -290,18 +301,37 @@ Cut over
   if it does not exist yet, the schema and the subscription `komolos_sub`.
   The source accepts only those fixed statements from komolos-agent; every
   query it reads with runs read-only.
-- **Writes pause only after you type `yes`.** Cutting over sets the source
+- **Cutover fails closed.** Before the question, a pre-flight runs and shows
+  one line per check: replication lag, the subscription's tables, open
+  sessions on the source, sequences present on both sides, a test write on
+  the destination (rolled back), TLS on each link and the engine versions.
+  While a check fails (lag over 64 MiB, a table not yet copied, a missing
+  sequence, a destination that refuses writes, or another run holding the
+  publication) the question is held back. Only the exact answer
+  `cutover <database>` cuts over; Enter runs the checks again, `abort` or
+  `Ctrl-C` stops the copy, and any other answer, `yes` included, is refused
+  and changes nothing.
+- **Writes pause only at the cutover.** Cutting over sets the source
   database read-only (`ALTER DATABASE … SET default_transaction_read_only =
   on`) and ends its other sessions, so the app reconnects read-only; it waits
   until the destination has every change, moves the sequences, stops the
   subscription, opens the destination and compares row counts table by table.
   The pause is measured and shown.
+- **One run per database.** Each run gets an ID, shown with who started it
+  (`user@host pid N`) and saved under `run:`. The same is written as a
+  comment on the source's publication while the copy runs, so a second
+  operator who starts a copy of the same database is stopped at the checks
+  with the first run's ID and owner, instead of replacing its publication.
+- **Hosts are masked on screen.** In the full-screen view, users and hosts in
+  connection strings and addresses are shortened (`postgresql://po•••@db1.•••:5432/shop`)
+  so screenshots and shared screens don't carry them; `ctrl+r` shows them in
+  full and hides them again. A password is never shown either way.
 - **The source is the fallback.** After the cutover it stays read-only with
   its data, and the command to undo that is printed and saved:
   `ALTER DATABASE "shop" RESET default_transaction_read_only;`. The role and
   the publication are removed; the slot goes with the subscription.
-- **Stopping undoes it.** Answering anything but `yes`, `Ctrl-C`, a lost
-  path or a failure before the destination opens removes the subscription,
+- **Stopping undoes it.** `abort`, `Ctrl-C`, closed input, a lost path or a
+  failure before the destination opens removes the subscription,
   the publication and the role, and if writes were already paused, turns
   them back on at the source. The destination keeps what was copied, no
   longer in sync; empty it before running again.

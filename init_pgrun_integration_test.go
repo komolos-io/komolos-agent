@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -128,12 +129,12 @@ func TestServerCopy(t *testing.T) {
 	ok, failed, wg := itWriter(src, stop)
 	time.Sleep(time.Second)
 
-	out, part := itRun(t, src, dst, src+"/"+itDB+"\n1\n1\n"+dst+"\n\n"+itDB+"\nyes\n")
+	out, part := itRun(t, src, dst, src+"/"+itDB+"\n1\n1\n"+dst+"\n\n"+itDB+"\ncutover "+itDB+"\n")
 	close(stop)
 	wg.Wait()
 	t.Logf("writer: %d writes, %d refused", ok.Load(), failed.Load())
 
-	if !strings.Contains(out, "rows match") || part.Stage != workspace.StageCutover || part.Run == nil || part.Run.Result != "moved" || part.Run.Verified != "match" {
+	if !strings.Contains(out, "rows match") || part.Stage != workspace.StageCutover || part.Run == nil || part.Run.Result != "moved" || part.Run.Verified != "match" || len(part.Run.ID) != 8 || !strings.Contains(part.Run.Owner, "@") {
 		t.Fatalf("not moved: stage %s run %+v", part.Stage, part.Run)
 	}
 	if ok.Load() == 0 || failed.Load() == 0 {
@@ -179,7 +180,7 @@ func TestServerCopyCutoverFails(t *testing.T) {
 		}
 		return c
 	}
-	out, part := itRun(t, src, dst, src+"/"+itDB+"\n1\n1\n"+dst+"\n\n"+itDB+"\nyes\n")
+	out, part := itRun(t, src, dst, src+"/"+itDB+"\n1\n1\n"+dst+"\n\n"+itDB+"\ncutover "+itDB+"\n")
 	if !strings.Contains(out, "injected failure") || !strings.Contains(out, "takes writes again") || part.Run.Result != "failed" {
 		t.Fatalf("run %+v", part.Run)
 	}
@@ -190,13 +191,112 @@ func TestServerCopyCutoverFails(t *testing.T) {
 	itLeftovers(t, src, dst)
 }
 
-// Declining the cutover leaves the source as it was.
+// The cutover question fails closed: a stray yes, a y or another name is
+// refused and asked again with the copy still running; only abort stops it,
+// and that leaves the source as it was.
 func TestServerCopyDeclined(t *testing.T) {
 	src, dst := itServers(t)
 	itSetup(t, src, dst)
-	out, part := itRun(t, src, dst, src+"/"+itDB+"\n1\n1\n"+dst+"\n\n"+itDB+"\nno\n")
+	out, part := itRun(t, src, dst, src+"/"+itDB+"\n1\n1\n"+dst+"\n\n"+itDB+"\ny\nyes\ncutover shop\n\nabort\n")
 	if !strings.Contains(out, "Not cut over") || part.Run.Result != "stopped" {
 		t.Fatalf("run %+v", part.Run)
+	}
+	if n := strings.Count(out, "is not \"cutover "+itDB+"\" or abort"); n != 3 {
+		t.Errorf("%d refusals, want 3", n)
+	}
+	if n := strings.Count(out, "Type cutover "+itDB+" to cut over"); n != 5 {
+		t.Errorf("asked %d times, want 5 (with the copy still running each time)", n)
+	}
+	for _, want := range []string{"replication", "destination write", "test write accepted", "run lease", "publication held by run " + part.Run.ID} {
+		if !strings.Contains(out, want) {
+			t.Errorf("pre-flight lacks %q", want)
+		}
+	}
+	if ro := itPSQL(t, src, itDB, "SHOW default_transaction_read_only"); ro != "off" {
+		t.Errorf("source read-only: %s", ro)
+	}
+	itLeftovers(t, src, dst)
+}
+
+// A second run against a database another run is copying stops before it
+// changes anything, and names the other run.
+func TestServerCopyFenced(t *testing.T) {
+	src, dst := itServers(t)
+	itSetup(t, src, dst)
+	itPSQL(t, src, itDB, "CREATE PUBLICATION komolos_pub FOR ALL TABLES")
+	itPSQL(t, src, itDB, "COMMENT ON PUBLICATION komolos_pub IS 'komolos run 0badc0de by ops@other pid 7 since 2026-12-20T09:00:00Z'")
+	out, part := itRun(t, src, dst, src+"/"+itDB+"\n1\n1\n"+dst+"\n\n"+itDB+"\ncutover "+itDB+"\n")
+	if !strings.Contains(out, "another komolos run is copying") || !strings.Contains(out, "0badc0de by ops@other") {
+		t.Fatalf("not fenced:\n%s", out)
+	}
+	if part.Run == nil || part.Run.Result != "failed" {
+		t.Errorf("run %+v", part.Run)
+	}
+	if c := itPSQL(t, src, itDB, "SELECT obj_description(oid, 'pg_publication') FROM pg_publication WHERE pubname = 'komolos_pub'"); !strings.Contains(c, "0badc0de") {
+		t.Errorf("the other run's publication was replaced: %q", c)
+	}
+	if n := itPSQL(t, src, itDB, "SELECT count(*) FROM pg_roles WHERE rolname = 'komolos_repl'"); n != "0" {
+		t.Error("a replication role was made")
+	}
+	itPSQL(t, src, itDB, "DROP PUBLICATION komolos_pub")
+}
+
+// lineReader gives one line per Read, so the terminal reads exactly one
+// answer at a time, and runs hook before handing out line i.
+type lineReader struct {
+	lines []string
+	i     int
+	hook  func(i int)
+}
+
+func (r *lineReader) Read(p []byte) (int, error) {
+	if r.i >= len(r.lines) {
+		return 0, io.EOF
+	}
+	if r.hook != nil {
+		r.hook(r.i)
+	}
+	n := copy(p, r.lines[r.i]+"\n")
+	r.i++
+	return n, nil
+}
+
+// A failing pre-flight check holds the cutover back: even the exact answer
+// does nothing until the check passes again.
+func TestServerCopyHeldBack(t *testing.T) {
+	src, dst := itServers(t)
+	itSetup(t, src, dst)
+	want := "cutover " + itDB
+	r := &lineReader{lines: []string{src + "/" + itDB, "1", "1", dst, "", itDB, "", want, "", "abort"}}
+	r.hook = func(i int) {
+		switch i {
+		case 6: // at the first cutover question: a sequence the destination lacks
+			itPSQL(t, src, itDB, "CREATE SEQUENCE it_late_seq")
+		case 8: // after the refusal: put it on the destination too
+			itPSQL(t, dst, itDB, "CREATE SEQUENCE it_late_seq")
+		}
+	}
+	var out bytes.Buffer
+	in := bufio.NewReader(r)
+	f := &flow{stages: realStages, ctx: context.Background(), t: newLineTerm(ui.Plain(&out), in), in: in,
+		dir: t.TempDir(), part: workspace.NewPart(time.Now())}
+	defer itPSQL(t, src, itDB, "DROP SEQUENCE IF EXISTS it_late_seq")
+	if err := f.next(&sessions.Choice{Kind: "database"}); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	s := out.String()
+	t.Log("\n" + s)
+	if !strings.Contains(s, "Cutover is held back") || !strings.Contains(s, "it_late_seq") {
+		t.Fatalf("not held back for the missing sequence")
+	}
+	if !strings.Contains(s, "Not cut over: a check above failed") {
+		t.Error("the exact answer was not refused while held back")
+	}
+	if n := strings.Count(s, "Type "+want+" to cut over"); n != 2 {
+		t.Errorf("final question asked %d times, want 2 (before and after the check failed)", n)
+	}
+	if f.part.Run.Result != "stopped" {
+		t.Errorf("run %+v", f.part.Run)
 	}
 	if ro := itPSQL(t, src, itDB, "SHOW default_transaction_read_only"); ro != "off" {
 		t.Errorf("source read-only: %s", ro)

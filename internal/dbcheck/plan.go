@@ -32,7 +32,7 @@ func DatabasePlanTo(src Side, dst string, whole bool) []Step {
 			{"destination", "Create the schema on " + dst + " from the source's schema (no rows; it passes through this machine, the rows do not)."},
 			{"destination", "Subscribe to the source: CREATE SUBSCRIPTION komolos_sub, signed in as komolos_repl. The destination copies every row, then streams each change, straight from the source. This makes a replication slot on the source, removed with the subscription."},
 			{"destination", "Watch the lag until it stays near zero."},
-			{"you", "Cut over when you type yes: set the source database read-only and end its other sessions, wait for lag 0, copy sequence values, stop the subscription, compare row counts table by table."},
+			{"you", "Pre-flight checks (lag, sessions, sequences, a test write, TLS, versions), then cut over only when you type cutover and the database name: set the source database read-only and end its other sessions, wait for lag 0, copy sequence values, stop the subscription, compare row counts table by table."},
 			{"source", "The source stays read-only as the fallback; point the app at the destination. Undo: ALTER DATABASE <name> RESET default_transaction_read_only."},
 		}
 	case MySQL, MariaDB:

@@ -67,6 +67,30 @@ var allowedSourceStatements = map[string]bool{
 	SQLEndSessions:       true,
 }
 
+const leasePrefix = "COMMENT ON PUBLICATION " + PubName + " IS 'komolos run "
+
+// LeaseSQL writes who runs the copy on its publication, so another run
+// against the same database finds it instead of replacing it. lease holds
+// only letters, digits and . _ @ : - + and spaces.
+func LeaseSQL(lease string) string { return leasePrefix + lease + "'" }
+
+// SafeLease reports whether s may be written by LeaseSQL.
+func SafeLease(s string) bool {
+	if s == "" || len(s) > 200 {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || strings.ContainsRune(" ._@:-+", r)) {
+			return false
+		}
+	}
+	return true
+}
+
+// sqlLease reads the publication's lease: "none" when there is no
+// publication, else "pub:" and its comment.
+const sqlLease = `SELECT coalesce((SELECT 'pub:' || coalesce(obj_description(oid, 'pg_publication'), '') FROM pg_publication WHERE pubname = '` + PubName + `'), 'none')`
+
 const createRolePrefix = "CREATE ROLE " + ReplRole + " LOGIN REPLICATION PASSWORD '"
 
 // CreateRoleSQL creates the replication role. The password is given as a
@@ -75,11 +99,16 @@ const createRolePrefix = "CREATE ROLE " + ReplRole + " LOGIN REPLICATION PASSWOR
 func CreateRoleSQL(verifier string) string { return createRolePrefix + verifier + "'" }
 
 // StatementAllowed reports whether stmt is one of the few statements that
-// may change the source: the fixed ones above, or CREATE ROLE with a SCRAM
-// verifier and nothing else.
+// may change the source: the fixed ones above, the run's lease on the
+// publication (LeaseSQL), or CREATE ROLE with a SCRAM verifier and nothing
+// else.
 func StatementAllowed(stmt string) bool {
 	if allowedSourceStatements[stmt] {
 		return true
+	}
+	if l, ok := strings.CutPrefix(stmt, leasePrefix); ok {
+		l, ok = strings.CutSuffix(l, "'")
+		return ok && SafeLease(l)
 	}
 	v, ok := strings.CutPrefix(stmt, createRolePrefix)
 	if !ok || !strings.HasSuffix(v, "'") {

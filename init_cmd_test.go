@@ -416,9 +416,10 @@ func TestInitDatabaseRunAsksFirst(t *testing.T) {
 		"Create database shop on db2:5432",
 		"role komolos_repl",
 		"publication komolos_pub",
-		"only after you type yes to cut over: shop set read-only",
+		"at cutover only: shop set read-only",
 		`RESET default_transaction_read_only`,
-		"create database shop",
+		"database shop, empty",
+		"you type cutover and the database name",
 		"The destination pulls rows straight from the source at db1:5432",
 		"The copy was not started. Nothing was changed.",
 	} {
