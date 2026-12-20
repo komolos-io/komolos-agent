@@ -598,7 +598,7 @@ func readiness(obj Object) (ready bool, note string) {
 }
 
 // waitReady polls a workload until it is ready or c.Wait passes.
-func (c *Config) waitReady(ctx context.Context, k, name, ns string, l *ui.Live) (bool, string, error) {
+func (c *Config) waitReady(ctx context.Context, k, name, ns string, l ui.Progress) (bool, string, error) {
 	res := map[string]string{"Deployment": "deployments.apps", "StatefulSet": "statefulsets.apps", "DaemonSet": "daemonsets.apps"}[k]
 	deadline := time.Now().Add(c.Wait)
 	interval := c.PollInterval

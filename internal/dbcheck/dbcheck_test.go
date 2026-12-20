@@ -151,7 +151,7 @@ func (f *fakeEnv) env() Env {
 	}
 }
 
-const pgOut = "version\t16.4\ndatabase\tshop\nsize_bytes\t1500000000\nwal_level\treplica\nmax_replication_slots\t10\nmax_wal_senders\t10\ncan_replicate\tfalse\nuser_tables\t42\ntables_without_pk\t3\ndatabases\tpostgres,shop,analytics\n"
+const pgOut = "version\t16.4\ndatabase\tshop\nsize_bytes\t1500000000\nwal_level\treplica\nmax_replication_slots\t10\nmax_wal_senders\t10\ncan_replicate\tfalse\nis_superuser\tfalse\nuser_tables\t42\ntables_without_pk\t3\ndatabases\tpostgres,shop,analytics\n"
 
 func TestReadCatalogPostgres(t *testing.T) {
 	f := &fakeEnv{installed: map[string]bool{"psql": true}, reply: map[string]string{"psql": pgOut}}
@@ -199,7 +199,7 @@ func TestChecksPostgres(t *testing.T) {
 		got[c.Name] = c
 	}
 	if got["Change streaming"].Status != Fail || !got["Change streaming"].SourceChange ||
-		got["Replication slots"].Status != Pass || got["Replication user"].Status != Warn ||
+		got["Replication slots"].Status != Pass || got["Source user"].Status != Fail ||
 		got["Primary keys"].Status != Warn || !strings.Contains(got["Source answers"].Detail, "PostgreSQL 16.4") {
 		t.Errorf("source checks %+v", got)
 	}
@@ -215,7 +215,21 @@ func TestChecksPostgres(t *testing.T) {
 		t.Errorf("destination checks %+v", got)
 	}
 
+	f.reply["psql"] = "version\t16.1\nuser_tables\t0\ncan_subscribe\tfalse\n"
+	dst.Catalog = ReadCatalog(context.Background(), f.env(), dst.Target)
+	got = map[string]Check{}
+	for _, c := range DestinationChecks(src, dst) {
+		got[c.Name] = c
+	}
+	if got["Destination user"].Status != Fail || got["Version"].Status != Pass {
+		t.Errorf("destination user %+v", got)
+	}
+
 	src.Target.Host = "localhost"
+	dst.Target.Host = "127.0.0.1"
+	if PathCheckTo(src, dst).Status != Pass {
+		t.Error("both on this machine: the destination reaches the source")
+	}
 	if PathCheck(src).Status != Fail {
 		t.Error("a localhost source cannot be reached from the destination")
 	}

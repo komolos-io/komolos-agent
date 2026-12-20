@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +36,9 @@ type fakes struct {
 	yaml      string
 	runs      []dbcheck.Command
 	dbReply   map[string]string // client name: output
+	// dbReplyBy, when set, answers by the whole command (to tell the
+	// source from the destination).
+	dbReplyBy func(c dbcheck.Command) (string, bool)
 	listening func(address string) bool
 	found     []hostDatabase // what the server inventory finds
 	invPaths  []string
@@ -77,6 +81,11 @@ func (f *fakes) st() stages {
 			Now:      func() time.Time { return time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC) },
 			Run: func(_ context.Context, c dbcheck.Command) (string, error) {
 				f.runs = append(f.runs, c)
+				if f.dbReplyBy != nil {
+					if out, ok := f.dbReplyBy(c); ok {
+						return out, nil
+					}
+				}
 				if out, ok := f.dbReply[c.Name]; ok {
 					return out, nil
 				}
@@ -257,7 +266,7 @@ func TestInitDatabaseToDatabase(t *testing.T) {
 	if strings.Join(f.stages, ",") != "choose-source,scope,destination,checks,plan" {
 		t.Errorf("saves %v\n%s", f.stages, out)
 	}
-	for _, s := range []string{"PostgreSQL 16.4", "CREATE SUBSCRIPTION", "Nothing was changed on either database", "--migrate k8s"} {
+	for _, s := range []string{"PostgreSQL 16.4", "CREATE SUBSCRIPTION", "Nothing was changed on either database", "42 tables already exist", "Fix the blocking checks"} {
 		if !strings.Contains(out, s) {
 			t.Errorf("output lacks %q:\n%s", s, out)
 		}
@@ -378,6 +387,92 @@ func TestInitServersListDatabasesAsChecks(t *testing.T) {
 	for _, s := range []string{"checks:", `status: "warn"`, `status: "unknown"`} {
 		if !strings.Contains(f.yaml, s) {
 			t.Errorf("komolos.yaml lacks %s:\n%s", s, f.yaml)
+		}
+	}
+}
+
+// emptyDest answers for an empty destination server db2 with no database
+// named shop yet, and the source's catalog otherwise.
+func emptyDest(c dbcheck.Command) (string, bool) {
+	if strings.Contains(strings.Join(c.Args, " "), "db2") {
+		return "version\t16.6\nuser_tables\t0\ncan_subscribe\ttrue\ncan_create_db\ttrue\ndatabases\tpostgres\n", true
+	}
+	return strings.Replace(pgOut, "can_replicate\ttrue", "can_replicate\ttrue\nis_superuser\ttrue", 1), true
+}
+
+// A runnable plan lists every change before anything is changed, and
+// anything but the source database's name stops it there.
+func TestInitDatabaseRunAsksFirst(t *testing.T) {
+	f := &fakes{listening: pgListening, dbReplyBy: emptyDest}
+	opened := 0
+	defer func(old func(dbcheck.Target, string, bool) pgConn) { newPGConn = old }(newPGConn)
+	newPGConn = func(dbcheck.Target, string, bool) pgConn { opened++; return nil }
+	out, err := run(t, f, &sessions.Choice{Kind: "database"}, "postgresql://postgres@db1:5432/shop\n1\n1\npostgresql://postgres@db2:5432\n\nShop\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{
+		"shop does not exist on the destination yet",
+		"Create database shop on db2:5432",
+		"role komolos_repl",
+		"publication komolos_pub",
+		"only after you type yes to cut over: shop set read-only",
+		`RESET default_transaction_read_only`,
+		"create database shop",
+		"The destination pulls rows straight from the source at db1:5432",
+		"The copy was not started. Nothing was changed.",
+	} {
+		if !strings.Contains(out, s) {
+			t.Errorf("output lacks %q:\n%s", s, out)
+		}
+	}
+	if opened != 0 {
+		t.Error("a connection was opened before the name was typed")
+	}
+	if strings.Join(f.stages, ",") != "choose-source,scope,destination,checks,plan" {
+		t.Errorf("saves %v", f.stages)
+	}
+	if !strings.Contains(f.yaml, `database: "postgresql://postgres@db2:5432/shop"`) || !strings.Contains(f.yaml, "Ready to run") {
+		t.Errorf("destination database not settled:\n%s", f.yaml)
+	}
+}
+
+func TestSplitEndpoint(t *testing.T) {
+	for in, want := range map[string]string{"db1": "db1:5432", "db1:6543": "db1:6543", "[::1]:7000": "::1:7000", "10.0.0.5": "10.0.0.5:5432"} {
+		h, p, err := splitEndpoint(in, 5432)
+		if err != nil || h+":"+strconv.Itoa(p) != want {
+			t.Errorf("%s: %s %d %v", in, h, p, err)
+		}
+	}
+	for _, bad := range []string{"", "db1:x", "user@db1", "host=db1", "db1:70000"} {
+		if _, _, err := splitEndpoint(bad, 5432); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+// Only a PostgreSQL pair with one database and no blocking check runs.
+func TestRunnable(t *testing.T) {
+	pg := dbcheck.Side{Target: dbcheck.Target{Engine: dbcheck.PostgreSQL}, Catalog: dbcheck.Catalog{Read: true}}
+	my := dbcheck.Side{Target: dbcheck.Target{Engine: dbcheck.MySQL}, Catalog: dbcheck.Catalog{Read: true}}
+	unread := pg
+	unread.Catalog.Read = false
+	fail := []dbcheck.Check{{Status: dbcheck.Fail}}
+	for name, c := range map[string]struct {
+		src, dst dbcheck.Side
+		whole    bool
+		checks   []dbcheck.Check
+		want     string
+	}{
+		"mysql":   {my, my, false, nil, "outside v0.4"},
+		"whole":   {pg, pg, true, nil, "whole server"},
+		"unread":  {pg, unread, false, nil, "psql on this machine"},
+		"failing": {pg, pg, false, fail, "blocking checks"},
+		"ok":      {pg, pg, false, nil, ""},
+	} {
+		ok, why := runnable(c.src, c.dst, c.whole, c.checks)
+		if ok != (c.want == "") || !strings.Contains(why, c.want) {
+			t.Errorf("%s: %v %q", name, ok, why)
 		}
 	}
 }

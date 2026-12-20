@@ -39,8 +39,11 @@ or background process, and nothing stays behind except the file you asked for.
 ## What it does not do
 
 Security teams usually ask these first. Everything below holds for every mode,
-except that `--migrate` writes to the destination cluster you name; its exact
-promises are in [its own section](#migrating-a-kubernetes-namespace).
+except that `--migrate` writes to the destination cluster you name, and
+running a database plan from `init` writes to the two databases you name once
+you type the source database's name; their exact promises are in
+[Migrating a Kubernetes namespace](#migrating-a-kubernetes-namespace) and
+[Running a PostgreSQL plan](#running-a-postgresql-plan).
 
 - **Installs nothing persistent.** One static binary. No service, daemon,
   scheduled task, registry key or background process. Delete the binary
@@ -228,10 +231,11 @@ pasted text. To keep it off the screen, leave it out of the address and set
 `PGPASSWORD` or `MYSQL_PWD`, or use `~/.pgpass` or `~/.my.cnf`; the client
 reads those itself.
 
-Running the plan is not in this build. The live PostgreSQL copy runs today
-for databases inside Kubernetes (`--migrate k8s`); running it from a server
-or a database address comes next. MySQL, MariaDB and Oracle live sync are
-outside v0.4.
+When the source and the destination are both PostgreSQL, the scope is one
+database and no check blocks, `init` goes on to run the plan: see
+[Running a PostgreSQL plan](#running-a-postgresql-plan). A whole server at
+once, a new destination on Kubernetes or a VM, and MySQL, MariaDB and Oracle
+live sync are not run by this build; their plans are saved.
 
 When you pick **One database** on servers you named, the same read-only
 server inventory runs first and lists the databases it finds on that
@@ -240,6 +244,84 @@ container image). It signs in to none of them. Pick one and its address is
 filled in for you; engines this version doesn't move (Oracle, SQL Server,
 MongoDB) are listed but not offered. With **Everything** or **One server**,
 the databases found appear as checks on the plan.
+
+### Running a PostgreSQL plan
+
+For a PostgreSQL database on a server, a VM or anywhere else PostgreSQL
+listens (outside Kubernetes), moving to another PostgreSQL server:
+
+```text
+Copy
+  Address the destination uses to reach the source?  Enter for db1.internal:5432
+  Nothing has changed yet. Starting the copy makes these changes and no others:
+  ·  source       role komolos_repl: LOGIN REPLICATION, read access to the tables, ...
+  ·  source       publication komolos_pub for every table in shop ...
+  ·  source       replication slot komolos_sub, made by the subscription and removed with it
+  ·  source       only after you type yes to cut over: shop set read-only ...
+  ·  destination  create database shop
+  ·  destination  the source's schema, then subscription komolos_sub in ...
+  Type the source database's name (shop) to start the copy › shop
+  ✓  Schema              3 tables
+  ✓  Replication         streaming from db1.internal:5432
+  ✓  Copying rows        562.5 MB in 6s · 201 changes made during the copy
+  ✓  Catching up         in sync · behind by 25.0 KB
+Cut over
+  Type yes to cut over › yes
+  ✓  Pause writes        shop is read-only · other sessions ended
+  ✓  Drain               every change applied
+  ✓  Sequences           2 sequences moved · replication stopped
+  ✓  Writes paused       0.8 s
+  ✓  Verify              3 tables · 1,525,805 rows match
+```
+
+- **The rows go straight from the source to the destination.** The
+  destination subscribes to the source (PostgreSQL logical replication) at
+  the address you give, so you are asked which address the destination uses
+  to reach the source. Only the schema (`pg_dump --schema-only`, no rows) and
+  the copy's own queries pass through the machine running komolos-agent.
+  Where the destination cannot reach the source, the copy stops and says so;
+  relaying it through a node agent is not in this build.
+- **Every change is listed first.** Nothing is written until you type the
+  source database's name. On the source: the role `komolos_repl` (replicate
+  and read the tables only) with a password made for this run, which never
+  leaves the process (the source gets only its SCRAM verifier, the
+  destination gets it on standard input); the publication `komolos_pub`; the
+  replication slot the subscription makes. On the destination: the database,
+  if it does not exist yet, the schema and the subscription `komolos_sub`.
+  The source accepts only those fixed statements from komolos-agent; every
+  query it reads with runs read-only.
+- **Writes pause only after you type `yes`.** Cutting over sets the source
+  database read-only (`ALTER DATABASE … SET default_transaction_read_only =
+  on`) and ends its other sessions, so the app reconnects read-only; it waits
+  until the destination has every change, moves the sequences, stops the
+  subscription, opens the destination and compares row counts table by table.
+  The pause is measured and shown.
+- **The source is the fallback.** After the cutover it stays read-only with
+  its data, and the command to undo that is printed and saved:
+  `ALTER DATABASE "shop" RESET default_transaction_read_only;`. The role and
+  the publication are removed; the slot goes with the subscription.
+- **Stopping undoes it.** Answering anything but `yes`, `Ctrl-C`, a lost
+  path or a failure before the destination opens removes the subscription,
+  the publication and the role, and if writes were already paused, turns
+  them back on at the source. The destination keeps what was copied, no
+  longer in sync; empty it before running again.
+- **What it needs.** `psql` and `pg_dump` on this machine, `pg_dump` at
+  least the source's major version; a superuser on the source (publishing
+  every table and creating a replication role need one); on the destination
+  a superuser, or a user with `pg_create_subscription` and `CREATE` on the
+  database (and `CREATEDB` if it creates the database); `wal_level =
+  logical` on the source; and a `pg_hba.conf` line on the source letting
+  `komolos_repl` in from the destination's address. The checks show each of
+  these before anything runs.
+- **Limits.** Tables without a primary key copy their rows, but updates and
+  deletes on them fail during the sync (the checks warn first). A client that
+  turns read-only off in its own session is not stopped by the pause; the
+  row-count check then shows a mismatch. Large objects and DDL made during
+  the copy are not carried; schema changes wait until after the move.
+
+`komolos.yaml` records the run under `run:`: the address used, size, copy
+time, changes during the copy, the pause, the row check, and what was left
+on the source with its undo. Never a password.
 
 ### How it reads logins
 
@@ -613,7 +695,10 @@ the release was not replaced.
 
 v0.4 turns this into a guided migration: discovery across Azure, AWS, Google
 Cloud and on-premises sources, a terminal UI, and node agents on the
-destination servers that copy data directly from the source. The AWS inventory
+destination servers that copy data directly from the source. Live PostgreSQL
+copies run today inside Kubernetes and between PostgreSQL servers; a whole
+server at once, starting a new destination database, and node agents for
+databases that cannot reach each other come next. The AWS inventory
 mode and `--upload` were removed in preparation; the AWS mode returns as part
 of multi-cloud discovery.
 

@@ -27,13 +27,13 @@ func DatabasePlanTo(src Side, dst string, whole bool) []Step {
 	switch src.Target.Engine {
 	case PostgreSQL:
 		return []Step{
-			{"source", "Create a dedicated user for the move with REPLICATION and read access, and allow the destination's address in pg_hba.conf."},
-			{"source", "Publish the tables: CREATE PUBLICATION komolos_move FOR ALL TABLES (in " + what + ")."},
-			{"destination", "Create the schema on " + dst + " from the source's schema (no rows)."},
-			{"destination", "Subscribe to the source: CREATE SUBSCRIPTION komolos_move CONNECTION '<source, as the move user>' PUBLICATION komolos_move. The destination copies every row, then streams each change, straight from the source."},
-			{"destination", "Watch the lag until it stays near zero, and compare row counts table by table."},
-			{"you", "Cut over when you type yes: stop writes on the source, wait for lag 0, copy sequence values, point the app at the destination."},
-			{"source", "Keep the source as it is as the fallback until you remove the subscription and publication."},
+			{"source", "Create the role komolos_repl (LOGIN REPLICATION, read access to the tables) with a password made for this run and never shown or saved. The destination's address must be allowed for it in pg_hba.conf. Undo: DROP ROLE komolos_repl (done at the end)."},
+			{"source", "Publish the tables: CREATE PUBLICATION komolos_pub FOR ALL TABLES (in " + what + "). Undo: DROP PUBLICATION komolos_pub (done at the end)."},
+			{"destination", "Create the schema on " + dst + " from the source's schema (no rows; it passes through this machine, the rows do not)."},
+			{"destination", "Subscribe to the source: CREATE SUBSCRIPTION komolos_sub, signed in as komolos_repl. The destination copies every row, then streams each change, straight from the source. This makes a replication slot on the source, removed with the subscription."},
+			{"destination", "Watch the lag until it stays near zero."},
+			{"you", "Cut over when you type yes: set the source database read-only and end its other sessions, wait for lag 0, copy sequence values, stop the subscription, compare row counts table by table."},
+			{"source", "The source stays read-only as the fallback; point the app at the destination. Undo: ALTER DATABASE <name> RESET default_transaction_read_only."},
 		}
 	case MySQL, MariaDB:
 		return []Step{
@@ -51,7 +51,7 @@ func DatabasePlanTo(src Side, dst string, whole bool) []Step {
 func NotBuilt(e Engine) string {
 	switch e {
 	case PostgreSQL:
-		return "Running this plan is not in this build yet. The live PostgreSQL copy runs today for databases inside Kubernetes (komolos-agent --migrate k8s); running it from a server or a database address comes next."
+		return "Running this plan needs another PostgreSQL database as the destination and one database as the scope; this build runs those, and the copy inside Kubernetes (komolos-agent --migrate k8s). Starting a new destination database and moving a whole server at once are not in this build yet."
 	case MySQL, MariaDB:
 		return "MySQL and MariaDB live sync are outside v0.4. This plan is saved for later."
 	}

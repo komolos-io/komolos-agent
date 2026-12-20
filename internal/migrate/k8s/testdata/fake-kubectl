@@ -1,0 +1,33 @@
+#!/usr/bin/env python3
+# A stand-in for kubectl in TestLiveDatabase: the offshore and onshore
+# contexts map onto two local PostgreSQL servers (ports from
+# KOMOLOS_FAKE_OFFSHORE_PORT and KOMOLOS_FAKE_ONSHORE_PORT, default 55432
+# and 55433), reached with psql as the user the test names, without a
+# prompt (~/.pgpass). exec runs the command locally against that server;
+# the cluster calls the copy makes (apply, get, scale, wait, delete) answer
+# as a cluster with one ready node would. It does not stop a real writer
+# when the copy scales one to zero.
+import json, os, sys
+
+args = sys.argv[1:]
+context = ""
+if args[:1] == ["--context"]:
+    context, args = args[1], args[2:]
+port = {
+    "offshore": os.environ.get("KOMOLOS_FAKE_OFFSHORE_PORT", "55432"),
+    "onshore": os.environ.get("KOMOLOS_FAKE_ONSHORE_PORT", "55433"),
+}[context]
+
+if args[0] == "exec":
+    cmd = args[args.index("--") + 1:]
+    os.execvp(cmd[0], [cmd[0], "-h", "127.0.0.1", "-p", port] + cmd[1:])
+if args[0] == "apply":
+    sys.stdin.read()
+elif args[:2] == ["get", "service"]:
+    print(json.dumps({"spec": {"ports": [{"nodePort": int(port)}]}}))
+elif args[:2] == ["get", "nodes"]:
+    print(json.dumps({"items": [{"status": {"addresses": [{"type": "InternalIP", "address": "127.0.0.1"}]}}]}))
+elif args[0] == "get":
+    print(json.dumps({"kind": "Deployment", "metadata": {"generation": 1}, "spec": {"replicas": 1},
+                      "status": {"observedGeneration": 1, "replicas": 1, "readyReplicas": 1,
+                                 "updatedReplicas": 1, "availableReplicas": 1}}))

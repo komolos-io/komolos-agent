@@ -128,13 +128,19 @@ func postgresSource(s Side) []Check {
 			Detail: fmt.Sprintf("max_replication_slots %d, max_wal_senders %d", slots, senders),
 			Fix:    "set both to at least 1 more than in use, then restart", SourceChange: true})
 	}
-	if s.fact(FactCanReplicate) == "true" {
-		out = append(out, Check{Name: "Replication user", Status: Pass, Detail: or(s.Target.User, "the user you connected as") + " can replicate"})
-	} else {
-		out = append(out, Check{Name: "Replication user", Status: Warn,
-			Detail:       "this user cannot replicate; the move uses a dedicated user you create",
-			Fix:          "CREATE ROLE komolos_move WITH LOGIN REPLICATION PASSWORD '…'; GRANT SELECT ON ALL TABLES IN SCHEMA public TO komolos_move;",
-			SourceChange: true})
+	who := or(s.Target.User, "the user you connected as")
+	switch {
+	case s.fact(FactSuperuser) == "true":
+		out = append(out, Check{Name: "Source user", Status: Pass,
+			Detail: who + " is a superuser: it can publish every table and create the copy's own replication role, which is removed at the end"})
+	case s.fact(FactSuperuser) == "false":
+		// Publishing every table and creating a replication role both need
+		// a superuser on PostgreSQL.
+		out = append(out, Check{Name: "Source user", Status: Fail,
+			Detail: who + " is not a superuser; starting the copy publishes every table and creates a replication role, which needs one",
+			Fix:    "connect to the source as a superuser (postgres, for example) for the move"})
+	case s.fact(FactCanReplicate) == "true":
+		out = append(out, Check{Name: "Source user", Status: Pass, Detail: who + " can replicate"})
 	}
 	return out
 }
@@ -212,8 +218,30 @@ func DestinationChecks(src, dst Side) []Check {
 	} else {
 		out = append(out, Check{Name: "Destination catalog", Status: Unknown, Detail: dst.Catalog.Error, Fix: catalogFix(dst.Target)})
 	}
-	out = append(out, PathCheck(src))
+	if src.Target.Engine == PostgreSQL && dst.Catalog.Read {
+		switch dst.fact(FactCanSubscribe) {
+		case "true":
+			out = append(out, Check{Name: "Destination user", Status: Pass,
+				Detail: or(dst.Target.User, "the user you connected as") + " can create the schema and the subscription"})
+		case "false":
+			out = append(out, Check{Name: "Destination user", Status: Fail,
+				Detail: or(dst.Target.User, "the user you connected as") + " cannot create a subscription here",
+				Fix:    "connect as a superuser, or grant the user pg_create_subscription and CREATE on the database"})
+		}
+	}
+	out = append(out, PathCheckTo(src, dst))
 	return out
+}
+
+// PathCheckTo is PathCheck for a destination that is known: a source on this
+// machine's loopback address is fine when the destination is on this
+// machine too.
+func PathCheckTo(src, dst Side) Check {
+	if src.Target.Loopback() && dst.Target.Loopback() {
+		return Check{Name: "Path to source", Status: Pass,
+			Detail: "both databases are on this machine, so the destination reaches the source at " + src.Target.Address()}
+	}
+	return PathCheck(src)
 }
 
 // PathCheck is the one check that cannot be made from this machine: the
@@ -244,3 +272,6 @@ func Counts(cs []Check) (pass, warn, fail, unknown int) {
 	}
 	return
 }
+
+// Major is the major version in a version string: 16 for "16.4".
+func Major(v string) int { return major(v) }

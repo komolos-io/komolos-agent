@@ -155,7 +155,7 @@ func TestUpdateConcurrentJobs(t *testing.T) {
 		t.Fatalf("%d parts", len(s.Parts))
 	}
 	for _, p := range s.Parts {
-		if p.Stage != StagePlan {
+		if p.Stage != Stages[len(Stages)-1] {
 			t.Errorf("%s at %s", p.ID, p.Stage)
 		}
 	}

@@ -66,10 +66,28 @@
 - The mode flags (`--collect`, `--reads`, `--plan`, `--migrate`) still run one
   stage directly, for scripts and CI.
 
+- `init` runs a PostgreSQL plan between two PostgreSQL servers outside
+  Kubernetes (one database, no blocking check): after listing every change
+  and asking you to type the source database's name, the destination creates
+  the database if needed, loads the schema and subscribes to the source, which
+  copies every row straight to it and keeps it in sync; on `yes` the source is
+  set read-only and its other sessions ended, sequences move, the
+  subscription stops and row counts are compared. The source stays read-only
+  as the fallback, with its undo printed and saved under `run:` in
+  `komolos.yaml`. Stopping, `Ctrl-C` or a failure before the destination opens
+  removes what the copy made and turns writes back on.
+- The live PostgreSQL copy moved into `internal/pglive`, shared by
+  `--migrate k8s` and the server run; the Kubernetes path behaves as before.
+- New checks: the source user must be a superuser, the destination user must
+  be able to subscribe, a destination database that does not exist yet is
+  created, and a source and destination both on this machine pass the path
+  check. Stages `sync` and `cut over` follow `plan` in the stage tracker.
+
 ### Not in this build
 
-- Running a database plan, Build the move and node agents for servers, moving
-  a whole cluster, and picking a cloud account.
+- Running a whole-server database plan, starting a new destination database
+  on Kubernetes or a VM, node agents for servers and for databases that cannot
+  reach each other, moving a whole cluster, and picking a cloud account.
 
 ### Removed
 

@@ -593,6 +593,8 @@ func (f *flow) database(prefill string) error {
 	var checks []dbcheck.Check
 	var plan []dbcheck.Step
 	next := dbcheck.NotBuilt(src.Target.Engine)
+	canRun, createDB := false, false
+	var dst dbcheck.Side
 	switch f.pick("Move to?", "1, 2 or 3",
 		opt("Another database", "a server you point at; it copies straight from the source"),
 		opt("A Kubernetes namespace", "a new database on a cluster in your kubeconfig"),
@@ -602,14 +604,28 @@ func (f *flow) database(prefill string) error {
 		if a == "" {
 			return f.stop("No destination given.")
 		}
-		dst, ok := f.readDB("Destination", a)
+		var ok bool
+		dst, ok = f.readDB("Destination", a)
 		if !ok {
 			return f.stop("Nothing was changed.")
+		}
+		if src.Target.Engine == dbcheck.PostgreSQL && dst.Target.Engine == dbcheck.PostgreSQL && !wholeServer {
+			createDB = f.pgDestination(src, &dst)
 		}
 		f.part.Destination = &workspace.Destination{Kind: "database", Database: dst.Target.String(),
 			Engine: string(dst.Target.Engine), Version: dst.Version()}
 		checks = append(dbcheck.SourceChecks(src), dbcheck.DestinationChecks(src, dst)...)
 		plan = dbcheck.DatabasePlan(src, dst, wholeServer)
+		if createDB {
+			checks = createCheck(checks, dst)
+			plan = append([]dbcheck.Step{{Where: "destination", Text: "Create database " + dst.Target.Database + " on " + dst.Target.Address() + ", empty."}}, plan...)
+		}
+		var why string
+		if canRun, why = runnable(src, dst, wholeServer, checks); !canRun {
+			next = why
+		} else {
+			next = "Ready to run. Starting the copy lists every change it makes and asks you to type the source database's name; cutting over asks for yes."
+		}
 	case 2:
 		ctxName, ns := f.namespace()
 		if ns == "" {
@@ -648,6 +664,9 @@ func (f *flow) database(prefill string) error {
 	f.part.Plan, f.part.Next = plan, next
 	if err := f.save(workspace.StagePlan); err != nil {
 		return err
+	}
+	if canRun {
+		return f.runPostgres(src, dst, createDB)
 	}
 	f.t.Blank()
 	f.t.Text(next)

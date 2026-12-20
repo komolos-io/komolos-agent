@@ -75,10 +75,15 @@ const (
 	FactReplSlots       = "max_replication_slots"
 	FactWALSenders      = "max_wal_senders"
 	FactCanReplicate    = "can_replicate"
-	FactLogBin          = "log_bin"
-	FactBinlogFormat    = "binlog_format"
-	FactGTIDMode        = "gtid_mode"
-	FactServerID        = "server_id"
+	FactSuperuser       = "is_superuser"
+	// FactCanSubscribe: the user can create a subscription and tables in
+	// this database (a superuser, or pg_create_subscription with CREATE).
+	FactCanSubscribe = "can_subscribe"
+	FactCanCreateDB  = "can_create_db"
+	FactLogBin       = "log_bin"
+	FactBinlogFormat = "binlog_format"
+	FactGTIDMode     = "gtid_mode"
+	FactServerID     = "server_id"
 )
 
 const postgresSQL = `select 'version', current_setting('server_version')
@@ -88,6 +93,11 @@ union all select 'wal_level', current_setting('wal_level')
 union all select 'max_replication_slots', current_setting('max_replication_slots')
 union all select 'max_wal_senders', current_setting('max_wal_senders')
 union all select 'can_replicate', (select (rolreplication or rolsuper)::text from pg_roles where rolname = current_user)
+union all select 'is_superuser', (select rolsuper::text from pg_roles where rolname = current_user)
+union all select 'can_create_db', (select (rolcreatedb or rolsuper)::text from pg_roles where rolname = current_user)
+union all select 'can_subscribe', ((select rolsuper from pg_roles where rolname = current_user)
+  or (coalesce((select pg_has_role(current_user, oid, 'MEMBER') from pg_roles where rolname = 'pg_create_subscription'), false)
+      and has_database_privilege(current_database(), 'CREATE')))::text
 union all select 'user_tables', (select count(*)::text from pg_tables where schemaname not in ('pg_catalog', 'information_schema'))
 union all select 'tables_without_pk', (select count(*)::text from pg_class c join pg_namespace n on n.oid = c.relnamespace
   where c.relkind in ('r', 'p') and not c.relispartition and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg_toast%'

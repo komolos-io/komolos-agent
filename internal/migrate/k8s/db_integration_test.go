@@ -2,10 +2,13 @@
 
 package k8s
 
-// Run with two local PostgreSQL servers and a fake kubectl that maps the
-// offshore/onshore contexts onto them (see docs in the demo kit):
+// Run with two local PostgreSQL servers (the source with wal_level =
+// logical, database shop with rows on it, an empty shop on the destination)
+// and testdata/fake-kubectl, which maps the offshore and onshore contexts
+// onto them:
 //
-//	KOMOLOS_FAKE_KUBECTL=/tmp/fk/kubectl go test -tags pgintegration -run TestLiveDatabase -v ./internal/migrate/k8s
+//	KOMOLOS_FAKE_KUBECTL=$PWD/internal/migrate/k8s/testdata/fake-kubectl \
+//	go test -tags pgintegration -run TestLiveDatabase -v ./internal/migrate/k8s
 
 import (
 	"context"

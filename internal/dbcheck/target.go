@@ -252,3 +252,32 @@ func (t Target) Loopback() bool {
 	ip := net.ParseIP(t.Host)
 	return ip != nil && ip.IsLoopback()
 }
+
+// ClientConn is how PostgreSQL's own clients (psql, pg_dump) reach t: a
+// connection URI with no password in it, and the environment that carries
+// the password, if one was given, for this run only. The URI may be shown;
+// the environment never is.
+func (t Target) ClientConn(database string) (uri string, env []string) {
+	if database == "" {
+		database = t.Database
+	}
+	u := url.URL{Scheme: "postgresql", Host: t.Address(), Path: "/" + database}
+	if t.User != "" {
+		u.User = url.User(t.User)
+	}
+	q := url.Values{}
+	for k, v := range t.Params {
+		q.Set(k, v)
+	}
+	q.Set("connect_timeout", "10")
+	q.Set("application_name", "komolos-agent")
+	u.RawQuery = q.Encode()
+	if t.password != "" {
+		env = append(env, "PGPASSWORD="+t.password)
+	}
+	return u.String(), env
+}
+
+// Secret is the password given for this run, so a caller can take it out
+// of a client's error text. It is never saved or shown.
+func (t Target) Secret() string { return t.password }

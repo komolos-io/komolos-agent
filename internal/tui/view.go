@@ -198,8 +198,11 @@ func (m *Model) keys() string {
 }
 
 func stageName(s string) string {
-	if s == workspace.StageSource {
+	switch s {
+	case workspace.StageSource:
 		return "source"
+	case workspace.StageCutover:
+		return "cut over"
 	}
 	return s
 }
@@ -235,6 +238,8 @@ func (m *Model) panel(w int) []string {
 			sub = s.summary()
 			if j.Kind == KindFlow && s.stage == workspace.StagePlan {
 				sub = "plan saved"
+			} else if j.Kind == KindFlow && s.stage == workspace.StageCutover {
+				sub = "moved"
 			} else if j.Kind == KindFlow && s.stage != "" {
 				sub = "stopped after " + stageName(s.stage)
 			}
@@ -441,7 +446,7 @@ func (m *Model) welcome(w int) []string {
 	return out
 }
 
-// tracker is the five stages of a source, filled in as each is saved.
+// tracker is the stages of a source, filled in as each is saved.
 func (m *Model) tracker(s snapshot) string {
 	done := -1
 	for i, st := range workspace.Stages {
@@ -474,9 +479,14 @@ func (m *Model) tracker(s snapshot) string {
 		}
 	}
 	if !s.celebrate.IsZero() {
-		if time.Since(s.celebrate) < 3*time.Second {
+		switch {
+		case s.stage == workspace.StageCutover:
+			b.WriteString("   " + sGreen.Bold(true).Render("★ moved"))
+		case s.stage == workspace.StageSync:
+			b.WriteString("   " + sGreen.Bold(true).Render("★ in sync"))
+		case time.Since(s.celebrate) < 3*time.Second:
 			b.WriteString("   " + shimmer("✦ plan saved ✦", m.frame))
-		} else {
+		default:
 			b.WriteString("   " + sGreen.Bold(true).Render("★ plan ready"))
 		}
 	}

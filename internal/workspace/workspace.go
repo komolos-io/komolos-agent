@@ -40,10 +40,14 @@ const (
 	StageDestination = "destination"
 	StageChecks      = "checks"
 	StagePlan        = "plan"
+	// StageSync: the destination holds a live copy that keeps up with the
+	// source. StageCutover: writes moved to the destination.
+	StageSync    = "sync"
+	StageCutover = "cutover"
 )
 
 // Stages lists the stages in order.
-var Stages = []string{StageSource, StageScope, StageDestination, StageChecks, StagePlan}
+var Stages = []string{StageSource, StageScope, StageDestination, StageChecks, StagePlan, StageSync, StageCutover}
 
 // State is a whole move: every source being moved, each its own part. Parts
 // are written by different jobs and different terminals; Update changes one
@@ -69,6 +73,29 @@ type Part struct {
 	Plan        []dbcheck.Step  `json:"plan,omitempty"`
 	// Next says what comes next, or what this build does not do yet.
 	Next string `json:"next,omitempty"`
+	// Run is what running the plan did, once it ran.
+	Run *Run `json:"run,omitempty"`
+}
+
+// Run is one run of a database plan: what it measured, what it left on the
+// source, and how to undo that. Never a password.
+type Run struct {
+	Started  time.Time `json:"started"`
+	Finished time.Time `json:"finished,omitempty"`
+	// Result is "moved", "stopped" or "failed".
+	Result string `json:"result"`
+	Error  string `json:"error,omitempty"`
+	// Endpoint is the source address the destination connected to.
+	Endpoint      string  `json:"endpoint,omitempty"`
+	SourceBytes   int64   `json:"source_bytes,omitempty"`
+	CopySeconds   float64 `json:"copy_seconds,omitempty"`
+	ChangesDuring int64   `json:"changes_during_copy,omitempty"`
+	PauseSeconds  float64 `json:"pause_seconds,omitempty"`
+	Sequences     int     `json:"sequences,omitempty"`
+	// Verified is "match", "mismatch" or "not-checked".
+	Verified string `json:"verified,omitempty"`
+	// SourceLeft lists what stays changed on the source, each with its undo.
+	SourceLeft []string `json:"source_left,omitempty"`
 }
 
 // Source is what Choose source picked.
