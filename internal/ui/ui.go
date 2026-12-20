@@ -201,10 +201,10 @@ func Interactive(f *os.File) bool { return isTerminal(f) && os.Getenv("TERM") !=
 type Mark int
 
 const (
-	OK Mark = iota
+	Item Mark = iota // neutral bullet
+	OK
 	Warn
 	Fail
-	Item // neutral bullet
 )
 
 func (u *UI) mark(m Mark) string {
@@ -367,3 +367,25 @@ func Duration(d time.Duration) string {
 // Muted and Accent colour a fragment of text for use inside other lines.
 func (u *UI) Muted(s string) string  { return u.paint(dim, s) }
 func (u *UI) Accent(s string) string { return u.paint(aqua, s) }
+
+// Option is one answer on a list the engineer picks from.
+type Option struct {
+	Label, Detail string
+	Mark          Mark
+}
+
+// Progress is a step under way: a live line on a terminal, or a line in a
+// job's view in the full-screen interface.
+type Progress interface {
+	Set(status string)
+	Done(mark Mark, value string)
+}
+
+// Logo is the komolos wordmark.
+const Logo = banner
+
+// Scene is the welcome picture: the source on the left, the onshore rack on
+// the right, and the row and length of the packet line between them.
+func Scene() (left, right []string, pathRow, dots int) {
+	return sceneLeft, sceneRight, pathRowConst, pathDots
+}

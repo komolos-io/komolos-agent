@@ -31,9 +31,10 @@ var (
 )
 
 const (
-	pathRow   = 2
-	pathDots  = 8
-	sceneMinW = 52
+	pathRow      = 2
+	pathRowConst = pathRow
+	pathDots     = 8
+	sceneMinW    = 52
 )
 
 // path draws the packet line with the packet at position p; p < 0 draws the

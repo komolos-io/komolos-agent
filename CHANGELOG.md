@@ -7,7 +7,7 @@
 - `komolos-agent init [DIR]` (also plain `komolos-agent`) starts a move: it
   opens the workspace `DIR/komolos.yaml`, shows Choose source, then asks the
   scope and the destination, runs read-only checks and shows the plan, saving
-  after each stage. It asks before replacing an existing move.
+  after each stage. Running it again in the same folder adds to the move.
 - Choose source lists the AWS, Azure, Google Cloud, Oracle Cloud,
   DigitalOcean, Hetzner Cloud and kubeconfig logins already on the machine,
   marks each active, not checked or expired, and runs the provider's own
@@ -23,6 +23,19 @@
 - A welcome screen with the logo and a short animation while logins are read,
   and a moving-packet line while a database is probed. Off a terminal, with
   `--json`, in CI or in a narrow window it is reduced or left out.
+- A full-screen interface on terminals of 72x20 or more: arrow keys and enter
+  (numbers still work), a live spinner and status line, a stage tracker, a
+  question box at the bottom, and a jobs panel. Each source picked is a job
+  that runs in the background; `tab` moves between jobs, `esc` goes back to
+  Choose source to add another, and `c` checks the logins as a job of its
+  own. Passwords are hidden while typed. `--plain`, `NO_COLOR`, `TERM=dumb`,
+  `KOMOLOS_PLAIN=1`, small windows, pipes and `--json` keep the line screen.
+- A move holds several sources (`komolos.yaml` schema 0.2, one part per
+  source; 0.1 files are read as one part). Saves take `komolos.yaml.lock`
+  and change only their own part, so jobs in one window and `init` in other
+  terminals on the same folder can save at once; parts saved elsewhere show
+  in the jobs panel.
+- Exit status 4 when a Kubernetes copy was planned but not applied.
 - The mode flags (`--collect`, `--reads`, `--plan`, `--migrate`) still run one
   stage directly, for scripts and CI.
 

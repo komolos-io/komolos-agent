@@ -76,8 +76,10 @@ func (f *fakes) st() stages {
 				return "", errors.New("FATAL: password authentication failed (" + secret + ")")
 			},
 		},
-		save: func(_ string, s *workspace.State) error {
-			f.stages = append(f.stages, s.Stage)
+		save: func(_ string, p *workspace.Part) error {
+			f.stages = append(f.stages, p.Stage)
+			s := workspace.New("test", time.Now())
+			s.Parts = append(s.Parts, *p)
 			var b bytes.Buffer
 			if err := workspace.Write(&b, s); err != nil {
 				return err
@@ -105,9 +107,10 @@ func run(t *testing.T, f *fakes, c *sessions.Choice, input string) (string, erro
 		c.Report = report()
 	}
 	var out bytes.Buffer
-	fl := &flow{stages: f.st(), ctx: context.Background(), u: ui.Plain(&out),
-		in: bufio.NewReader(strings.NewReader(input)), dir: "move", kubeconfig: "k.yaml",
-		report: c.Report, state: workspace.New("test", time.Now())}
+	in := bufio.NewReader(strings.NewReader(input))
+	fl := &flow{stages: f.st(), ctx: context.Background(), t: newLineTerm(ui.Plain(&out), in),
+		in: in, dir: "move", kubeconfig: "k.yaml",
+		report: c.Report, part: workspace.NewPart(time.Now())}
 	err := fl.next(c)
 	return out.String(), err
 }

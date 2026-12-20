@@ -357,3 +357,7 @@ func firstNonEmpty(s ...string) string {
 	}
 	return ""
 }
+
+// Describe is a session's mark and the words shown beside it on Choose
+// source: who it signs in as, how, and whether it is active.
+func Describe(s Session, now time.Time) (ui.Mark, string) { return describe(s, now) }

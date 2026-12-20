@@ -1,14 +1,21 @@
 // Package workspace keeps a move's state in komolos.yaml, the one file the
 // guided flow leaves on the engineer's machine. It holds names, addresses,
 // choices, check results and the plan: never a password, token or key.
-// State is saved after each stage, so the file shows how far a move got.
+// A move can have several sources, each a part, worked on at once by jobs in
+// one terminal or by several terminals. Each part is saved after each stage,
+// under a lock, so the file shows how far every source got.
 package workspace
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,7 +29,9 @@ import (
 const FileName = "komolos.yaml"
 
 // SchemaVersion changes whenever a field is added, removed or changes meaning.
-const SchemaVersion = "0.1"
+// 0.2 holds several sources (parts) in one move; 0.1 files, with one source
+// at the top level, are read as a move with one part.
+const SchemaVersion = "0.2"
 
 // Stages, in order.
 const (
@@ -33,11 +42,24 @@ const (
 	StagePlan        = "plan"
 )
 
+// Stages lists the stages in order.
+var Stages = []string{StageSource, StageScope, StageDestination, StageChecks, StagePlan}
+
+// State is a whole move: every source being moved, each its own part. Parts
+// are written by different jobs and different terminals; Update changes one
+// part at a time under a lock.
 type State struct {
 	SchemaVersion string    `json:"schema_version"`
 	Agent         string    `json:"agent"`
 	Created       time.Time `json:"created"`
 	Updated       time.Time `json:"updated"`
+	Parts         []Part    `json:"parts"`
+}
+
+// Part is one source of a move and how far it got.
+type Part struct {
+	ID      string    `json:"id"`
+	Updated time.Time `json:"updated"`
 	// Stage is the last stage completed.
 	Stage       string          `json:"stage"`
 	Source      Source          `json:"source"`
@@ -64,6 +86,20 @@ type Source struct {
 	Inventory string `json:"inventory,omitempty"` // file the server inventory went to
 }
 
+// Label is the source in a few words: "database postgresql://app@db1/shop".
+func (s Source) Label() string {
+	name := s.Name
+	switch {
+	case s.Database != "":
+		name = s.Database
+	case len(s.Hosts) == 1:
+		name = s.Hosts[0]
+	case len(s.Hosts) > 1:
+		name = s.Hosts[0] + " and " + strconv.Itoa(len(s.Hosts)-1) + " more"
+	}
+	return strings.TrimSpace(s.Kind + " " + name)
+}
+
 // Scope is how much of the source moves.
 type Scope struct {
 	// Kind is namespace, estate, host or database (one), or server (every
@@ -86,7 +122,17 @@ type Destination struct {
 
 // New starts a state.
 func New(agentVersion string, now time.Time) *State {
-	return &State{SchemaVersion: SchemaVersion, Agent: agentVersion, Created: now.UTC(), Updated: now.UTC()}
+	return &State{SchemaVersion: SchemaVersion, Agent: agentVersion, Created: now.UTC(), Updated: now.UTC(), Parts: []Part{}}
+}
+
+// NewPart starts a part with a fresh id, unique enough that two terminals
+// starting at once never share one.
+func NewPart(now time.Time) *Part {
+	var b [3]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		binary.BigEndian.PutUint16(b[:], uint16(now.UnixNano()))
+	}
+	return &Part{ID: hex.EncodeToString(b[:]), Updated: now.UTC()}
 }
 
 // Path is the workspace file in dir.
@@ -98,9 +144,57 @@ func Exists(dir string) bool {
 	return err == nil
 }
 
+// Load reads dir/komolos.yaml. A missing file is an empty move. It takes no
+// lock: Save replaces the file whole, so a reader sees either the old file or
+// the new one.
+func Load(dir string) (*State, error) {
+	b, err := os.ReadFile(Path(dir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return &State{SchemaVersion: SchemaVersion, Parts: []Part{}}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return Read(bytes.NewReader(b))
+}
+
+// Update saves one part of the move in dir: it takes the lock, reads the
+// file as it is now, puts p in place of the part with the same id (or adds
+// it), and writes the whole file back. Other parts, written by other jobs or
+// other terminals in the meantime, are kept as they are.
+func Update(dir, agentVersion string, p *Part, now time.Time) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	unlock, err := Lock(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	s, err := Load(dir)
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", Path(dir), err)
+	}
+	if s.Created.IsZero() {
+		s.Created = now.UTC()
+	}
+	s.SchemaVersion, s.Agent = SchemaVersion, agentVersion
+	p.Updated = now.UTC()
+	found := false
+	for i := range s.Parts {
+		if s.Parts[i].ID == p.ID {
+			s.Parts[i], found = *p, true
+		}
+	}
+	if !found {
+		s.Parts = append(s.Parts, *p)
+	}
+	return Save(dir, s, now)
+}
+
 // Save writes the state to dir/komolos.yaml, creating dir if needed. The file
 // is written whole to a temporary name first, so a crash never leaves half a
-// file.
+// file. Use Update to change one part of a move others may be writing to.
 func Save(dir string, s *State, now time.Time) error {
 	s.Updated = now.UTC()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -269,27 +363,20 @@ func writeValue(b *strings.Builder, v any, indent int) {
 	}
 }
 
-// Describe is the existing move in dir in a few words, for the question
-// whether to replace it. It reads only the source lines it wrote itself.
+// Describe is the existing move in dir in a few words: "2 sources:
+// database postgresql://app@db1/shop, kubernetes eks-prod".
 func Describe(dir string) string {
-	b, err := os.ReadFile(Path(dir))
-	if err != nil {
+	s, err := Load(dir)
+	if err != nil || len(s.Parts) == 0 {
 		return ""
 	}
-	var kind, name string
-	inSource := false
-	for _, line := range strings.Split(string(b), "\n") {
-		switch {
-		case line == "source:":
-			inSource = true
-		case inSource && !strings.HasPrefix(line, "  "):
-			inSource = false
-		case inSource && strings.HasPrefix(line, "  kind: "):
-			kind, _ = strconv.Unquote(strings.TrimPrefix(line, "  kind: "))
-		case inSource && (strings.HasPrefix(line, "  name: ") || strings.HasPrefix(line, "  database: ")):
-			_, v, _ := strings.Cut(line, ": ")
-			name, _ = strconv.Unquote(v)
-		}
+	var labels []string
+	for _, p := range s.Parts {
+		labels = append(labels, p.Source.Label())
 	}
-	return strings.TrimSpace(kind + " " + name)
+	n := "1 source"
+	if len(labels) > 1 {
+		n = strconv.Itoa(len(labels)) + " sources"
+	}
+	return n + ": " + strings.Join(labels, ", ")
 }

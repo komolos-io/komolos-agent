@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/komolos-io/komolos-agent/internal/dbcheck"
 	sshhost "github.com/komolos-io/komolos-agent/internal/providers/ssh"
@@ -26,7 +25,7 @@ import (
 // initFlags are the options of init. A command line that starts with one of
 // them (or is empty) runs init in the current folder.
 var initFlags = map[string]bool{
-	"check": true, "json": true, "no-input": true, "kubeconfig": true, "parallel": true, "timeout": true,
+	"check": true, "json": true, "no-input": true, "plain": true, "kubeconfig": true, "parallel": true, "timeout": true,
 }
 
 // stages are what the guided flow calls out to. Tests replace them with
@@ -37,7 +36,8 @@ type stages struct {
 	exists  func(path string) bool
 	dial    dbcheck.Dial
 	db      dbcheck.Env
-	save    func(dir string, s *workspace.State) error
+	// save writes one part of the move to dir/komolos.yaml.
+	save func(dir string, p *workspace.Part) error
 }
 
 var realStages = stages{
@@ -49,7 +49,7 @@ var realStages = stages{
 	},
 	dial: dbcheck.NetDial,
 	db:   dbcheck.SystemEnv(),
-	save: func(dir string, s *workspace.State) error { return workspace.Save(dir, s, time.Now()) },
+	save: func(dir string, p *workspace.Part) error { return workspace.Update(dir, version, p, time.Now()) },
 }
 
 // runInit is "komolos-agent init [DIR]", and what plain "komolos-agent"
@@ -58,6 +58,10 @@ var realStages = stages{
 // plan, saving after each stage. It changes nothing on any source or
 // destination; the one step that writes (the Kubernetes copy) asks for yes.
 // With --json it prints the sources for scripts and asks nothing.
+//
+// On a terminal it opens the full-screen interface, where several sources
+// can be worked on at once as jobs. --plain, NO_COLOR, TERM=dumb, a small
+// window or a pipe give numbered lines and typed answers instead.
 func runInit(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("komolos-agent init", flag.ContinueOnError)
 	check := fs.Bool("check", false, "confirm each session with a read-only call through its provider's CLI (contacts the providers)")
@@ -66,6 +70,7 @@ func runInit(ctx context.Context, args []string) error {
 	kubeconfig := fs.String("kubeconfig", "", "kubeconfig file (default: kubectl's own: $KUBECONFIG or ~/.kube/config)")
 	parallel := fs.Int("parallel", 4, "sessions to check at once")
 	timeout := fs.Duration("timeout", 20*time.Second, "time allowed for each check")
+	plain := fs.Bool("plain", false, "use numbered lines and typed answers instead of the full-screen interface")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "usage: komolos-agent init [DIR] [options]\n\nDIR holds the move's komolos.yaml (default: this folder).")
 		fs.PrintDefaults()
@@ -96,10 +101,13 @@ func runInit(ctx context.Context, args []string) error {
 		return enc.Encode(r)
 	}
 
+	interactive := !*noInput && ui.Interactive(os.Stdin) && ui.Interactive(os.Stdout)
+	if interactive && !*plain && fullScreen() {
+		return runTUI(ctx, tuiConfig{dir: dir, kubeconfig: *kubeconfig, env: env, check: *check, parallel: *parallel, timeout: *timeout})
+	}
+
 	in := bufio.NewReader(os.Stdin)
 	u := ui.New(os.Stdout)
-	interactive := !*noInput && ui.Interactive(os.Stdin) && ui.Interactive(os.Stdout)
-
 	intro := u.Welcome(version, "Looking for the cloud and Kubernetes logins on this machine")
 	r := sessions.Detect(ctx, env)
 	if *check {
@@ -108,13 +116,10 @@ func runInit(ctx context.Context, args []string) error {
 	intro.Done(ui.OK, "Logins", plural(len(r.Sessions), "found", "login", "logins"))
 
 	if interactive && workspace.Exists(dir) {
-		u.Blank()
-		u.Note(ui.Warn, workspace.Path(dir)+" already holds a move: "+workspace.Describe(dir))
-		u.Prompt("Start a new move here? The file is replaced once you pick a source.")
-		if readLine(in) != "yes" {
-			u.Text("Nothing was changed. To keep both, start the new move in another folder: komolos-agent init ./another-move")
+		if d := workspace.Describe(dir); d != "" {
 			u.Blank()
-			return nil
+			u.Note(ui.Item, workspace.Path(dir)+" already holds "+d+".")
+			u.Text("The source you pick now is added to the same move; the others are kept as they are.")
 		}
 	}
 
@@ -131,45 +136,53 @@ func runInit(ctx context.Context, args []string) error {
 	if err != nil || c == nil {
 		return err
 	}
-	f := &flow{stages: realStages, ctx: ctx, u: u, in: in, dir: dir, kubeconfig: *kubeconfig,
-		report: c.Report, state: workspace.New(version, time.Now())}
+	f := &flow{stages: realStages, ctx: ctx, t: newLineTerm(u, in), in: in, dir: dir, kubeconfig: *kubeconfig,
+		report: c.Report, part: workspace.NewPart(time.Now())}
 	return f.next(c)
 }
 
 // flow is one run of the guided flow after Choose source.
+// One source is one part of the move; several flows can run at once, each
+// saving its own part.
 type flow struct {
 	stages
-	ctx        context.Context
-	u          *ui.UI
-	in         *bufio.Reader
+	ctx context.Context
+	t   term
+	// in is handed to the Kubernetes copy in line mode, for its yes.
+	in         io.Reader
 	dir        string
 	kubeconfig string
 	report     *sessions.Report
-	state      *workspace.State
+	part       *workspace.Part
 	saved      bool
 }
 
+// saver is told each time the part is saved: the full-screen interface
+// moves its stage tracker and names the job after its source.
+type saver interface{ Saved(p *workspace.Part) }
+
 func (f *flow) save(stage string) error {
-	f.state.Stage = stage
-	if err := f.stages.save(f.dir, f.state); err != nil {
+	f.part.Stage = stage
+	if err := f.stages.save(f.dir, f.part); err != nil {
 		return fmt.Errorf("saving %s: %w", workspace.Path(f.dir), err)
 	}
 	f.saved = true
+	if s, ok := f.t.(saver); ok {
+		s.Saved(f.part)
+	}
 	return nil
 }
 
-func (f *flow) ask(q, hint string) string {
-	f.u.Ask(q, hint)
-	return readLine(f.in)
+func (f *flow) ask(q, hint string) string { return f.t.Ask(q, hint) }
+
+// pick offers the options and returns the one picked, from 1, or 0.
+func (f *flow) pick(q, hint string, opts ...ui.Option) int {
+	k, _ := f.t.Pick(q, hint, opts)
+	return k
 }
 
-// pick reads a number from 1 to n, or 0 for anything else.
-func (f *flow) pick(q, hint string, n int) int {
-	k, err := strconv.Atoi(f.ask(q, hint))
-	if err != nil || k < 1 || k > n {
-		return 0
-	}
-	return k
+func opt(label, detail string) ui.Option {
+	return ui.Option{Label: label, Detail: detail, Mark: ui.Item}
 }
 
 // stop ends the flow with a sentence, saying what was kept.
@@ -179,8 +192,8 @@ func (f *flow) stop(msg string) error {
 	} else {
 		msg += " Nothing was saved."
 	}
-	f.u.Text(msg)
-	f.u.Blank()
+	f.t.Text(msg)
+	f.t.Blank()
 	return nil
 }
 
@@ -194,7 +207,7 @@ func (f *flow) next(c *sessions.Choice) error {
 	case c.Session.Provider == sessions.Kubernetes:
 		return f.cluster(c.Session.Name)
 	}
-	f.u.Blank()
+	f.t.Blank()
 	return f.stop(sessions.Info(c.Session.Provider).Name + " accounts can't be picked in this version yet.")
 }
 
@@ -212,25 +225,15 @@ func (f *flow) kubeContexts(except string) []sessions.Session {
 
 // chooseContext lists contexts and reads one by number or name.
 func (f *flow) chooseContext(q string, list []sessions.Session) string {
-	width := 0
-	for _, s := range list {
-		width = max(width, utf8.RuneCountInString(s.Name))
-	}
+	opts := make([]ui.Option, len(list))
 	for i, s := range list {
-		mark := ui.Item
+		opts[i] = ui.Option{Label: s.Name, Detail: s.Detail, Mark: ui.Item}
 		if !s.Status.Usable() {
-			mark = ui.Warn
+			opts[i].Mark = ui.Warn
 		}
-		f.u.Choice(strconv.Itoa(i+1), mark, s.Name, min(width, 40), s.Detail)
 	}
-	answer := f.ask(q, "number or context name")
-	if n, err := strconv.Atoi(answer); err == nil && n >= 1 && n <= len(list) {
-		return list[n-1].Name
-	}
-	for _, s := range list {
-		if s.Name == answer {
-			return s.Name
-		}
+	if k, _ := f.t.Pick(q, "number or context name", opts); k > 0 {
+		return list[k-1].Name
 	}
 	return ""
 }
@@ -241,26 +244,26 @@ func (f *flow) chooseContext(q string, list []sessions.Session) string {
 func (f *flow) cluster(src string) error {
 	dests := f.kubeContexts(src)
 	if len(dests) == 0 {
-		f.u.Blank()
-		f.u.Note(ui.Warn, src+" is the only Kubernetes context here. Add the destination cluster to your kubeconfig, then run komolos-agent init again.")
-		f.u.Blank()
+		f.t.Blank()
+		f.t.Note(ui.Warn, src+" is the only Kubernetes context here. Add the destination cluster to your kubeconfig, then run komolos-agent init again.")
+		f.t.Blank()
 		return nil
 	}
-	f.state.Source = workspace.Source{Kind: "kubernetes", Provider: string(sessions.Kubernetes), Name: src}
+	f.part.Source = workspace.Source{Kind: "kubernetes", Provider: string(sessions.Kubernetes), Name: src}
 	if err := f.save(workspace.StageSource); err != nil {
 		return err
 	}
-	f.u.Section("Scope")
-	f.u.Row(ui.Item, "One namespace", "this version moves one namespace at a time; a whole cluster comes later")
+	f.t.Section("Scope")
+	f.t.Row(ui.Item, "One namespace", "this version moves one namespace at a time; a whole cluster comes later")
 	ns := f.ask("Namespace to move?", "on "+src)
 	if ns == "" {
 		return f.stop("No namespace given.")
 	}
-	f.state.Scope = &workspace.Scope{Kind: "namespace", Items: []string{ns}}
+	f.part.Scope = &workspace.Scope{Kind: "namespace", Items: []string{ns}}
 	if err := f.save(workspace.StageScope); err != nil {
 		return err
 	}
-	f.u.Section("Destination")
+	f.t.Section("Destination")
 	to := f.chooseContext("Move to which cluster?", dests)
 	if to == "" {
 		return f.stop("No destination chosen.")
@@ -269,23 +272,23 @@ func (f *flow) cluster(src string) error {
 	if f.kubeconfig != "" {
 		args = append(args, "--kubeconfig", f.kubeconfig)
 	}
-	f.state.Destination = &workspace.Destination{Kind: "namespace", Context: to, Namespace: ns}
-	f.state.Next = "Plan and copy: komolos-agent --migrate k8s " + strings.Join(args, " ") + " (writes nothing until you type yes)"
+	f.part.Destination = &workspace.Destination{Kind: "namespace", Context: to, Namespace: ns}
+	f.part.Next = "Plan and copy: komolos-agent --migrate k8s " + strings.Join(args, " ") + " (writes nothing until you type yes)"
 	if err := f.save(workspace.StageDestination); err != nil {
 		return err
 	}
 	err := f.migrate(f.ctx, args, f.in)
 	if errors.Is(err, errNotApplied) {
-		f.state.Next = "Not applied. To apply later: komolos-agent --migrate k8s " + strings.Join(args, " ")
+		f.part.Next = "Not applied. To apply later: komolos-agent --migrate k8s " + strings.Join(args, " ")
 		if err := f.save(workspace.StagePlan); err != nil {
 			return err
 		}
-		f.u.Text("Nothing was written. To apply this later: komolos-agent --migrate k8s " + strings.Join(args, " "))
-		f.u.Blank()
+		f.t.Text("Nothing was written. To apply this later: komolos-agent --migrate k8s " + strings.Join(args, " "))
+		f.t.Blank()
 		return nil
 	}
 	if err == nil {
-		f.state.Next = "Copied. Cut over when the destination is ready."
+		f.part.Next = "Copied. Cut over when the destination is ready."
 		if err := f.save(workspace.StagePlan); err != nil {
 			return err
 		}
@@ -297,7 +300,7 @@ func (f *flow) cluster(src string) error {
 // the read-only SSH inventory runs, then they name the destination and get
 // the plan.
 func (f *flow) servers() error {
-	f.u.Section("Servers")
+	f.t.Section("Servers")
 	answer := f.ask("Which servers?", "a file with one [user@]host[:port] per line, or hosts separated by spaces")
 	if answer == "" {
 		return f.stop("No servers given.")
@@ -333,19 +336,19 @@ func (f *flow) servers() error {
 	if len(hosts) == 0 {
 		return f.stop("No servers given.")
 	}
-	f.state.Source = workspace.Source{Kind: "servers", Hosts: hosts}
+	f.part.Source = workspace.Source{Kind: "servers", Hosts: hosts}
 	if err := f.save(workspace.StageSource); err != nil {
 		return err
 	}
 
-	f.u.Section("Scope")
-	f.u.Choice("1", ui.Item, "Everything", 22, plural(len(hosts), "and what runs on them", "server", "servers"))
-	f.u.Choice("2", ui.Item, "One server", 22, "one host and what runs on it")
-	f.u.Choice("3", ui.Item, "One database", 22, "a database on one of these servers")
+	f.t.Section("Scope")
 	var collectArgs []string
-	switch f.pick("Move what?", "1, 2 or 3", 3) {
+	switch f.pick("Move what?", "1, 2 or 3",
+		opt("Everything", plural(len(hosts), "and what runs on them", "server", "servers")),
+		opt("One server", "one host and what runs on it"),
+		opt("One database", "a database on one of these servers")) {
 	case 1:
-		f.state.Scope = &workspace.Scope{Kind: "estate", Items: hosts}
+		f.part.Scope = &workspace.Scope{Kind: "estate", Items: hosts}
 		if file != "" {
 			collectArgs = []string{"--targets", file}
 		} else {
@@ -358,7 +361,7 @@ func (f *flow) servers() error {
 		if h == "" {
 			return f.stop("No server chosen.")
 		}
-		f.state.Scope = &workspace.Scope{Kind: "host", Items: []string{h}}
+		f.part.Scope = &workspace.Scope{Kind: "host", Items: []string{h}}
 		collectArgs = []string{"--host", h}
 	case 3:
 		h := f.oneHost(hosts, "On which server?")
@@ -369,8 +372,8 @@ func (f *flow) servers() error {
 	default:
 		return f.stop("Nothing chosen.")
 	}
-	f.u.Text("To see the exact commands first, without running them: komolos-agent --reads ssh " + strings.Join(collectArgs, " "))
-	f.state.Source.Inventory = "inventory-ssh.json"
+	f.t.Text("To see the exact commands first, without running them: komolos-agent --reads ssh " + strings.Join(collectArgs, " "))
+	f.part.Source.Inventory = "inventory-ssh.json"
 	if err := f.save(workspace.StageScope); err != nil {
 		return err
 	}
@@ -378,42 +381,42 @@ func (f *flow) servers() error {
 		return err
 	}
 
-	f.u.Section("Destination")
-	f.u.Choice("1", ui.Item, "Servers (VMs)", 22, "onshore machines you name")
-	f.u.Choice("2", ui.Item, "A Kubernetes namespace", 22, "on a cluster in your kubeconfig")
-	switch f.pick("Move to?", "1 or 2", 2) {
+	f.t.Section("Destination")
+	switch f.pick("Move to?", "1 or 2",
+		opt("Servers (VMs)", "onshore machines you name"),
+		opt("A Kubernetes namespace", "on a cluster in your kubeconfig")) {
 	case 1:
 		h := f.ask("Which machines?", "hosts separated by spaces")
 		if h == "" {
 			return f.stop("No destination given.")
 		}
-		f.state.Destination = &workspace.Destination{Kind: "vm", Host: h}
+		f.part.Destination = &workspace.Destination{Kind: "vm", Host: h}
 	case 2:
 		ctxName, ns := f.namespace()
 		if ns == "" {
 			return f.stop("No destination given.")
 		}
-		f.state.Destination = &workspace.Destination{Kind: "namespace", Context: ctxName, Namespace: ns}
+		f.part.Destination = &workspace.Destination{Kind: "namespace", Context: ctxName, Namespace: ns}
 	default:
 		return f.stop("No destination chosen.")
 	}
 	if err := f.save(workspace.StageDestination); err != nil {
 		return err
 	}
-	f.state.Plan = []dbcheck.Step{
+	f.part.Plan = []dbcheck.Step{
 		{Where: "you", Text: "Read the inventory in inventory-ssh.json: services, ports, data directories and databases on each server."},
 		{Where: "destination", Text: "Install a node agent on each destination machine. It pulls files and data straight from the source servers; nothing passes through this machine."},
 		{Where: "destination", Text: "Build the move: set up each service on the destination, copy its data, and keep databases in sync with their own replication."},
 		{Where: "you", Text: "Cut over when you type yes; the source servers stay as they are as the fallback."},
 	}
-	f.state.Next = "Build the move and the node agents are not in this build yet. Nothing was changed on any server."
+	f.part.Next = "Build the move and the node agents are not in this build yet. Nothing was changed on any server."
 	if err := f.save(workspace.StagePlan); err != nil {
 		return err
 	}
-	f.printPlan(f.state.Plan)
-	f.u.Text(f.state.Next)
-	f.u.Text("The plan is saved in " + workspace.Path(f.dir) + ".")
-	f.u.Blank()
+	f.printPlan(f.part.Plan)
+	f.t.Text(f.part.Next)
+	f.t.Text("The plan is saved in " + workspace.Path(f.dir) + ".")
+	f.t.Blank()
 	return nil
 }
 
@@ -422,17 +425,12 @@ func (f *flow) oneHost(hosts []string, q string) string {
 	if len(hosts) == 1 {
 		return hosts[0]
 	}
+	opts := make([]ui.Option, len(hosts))
 	for i, h := range hosts {
-		f.u.Choice(strconv.Itoa(i+1), ui.Item, h, 0, "")
+		opts[i] = opt(h, "")
 	}
-	answer := f.ask(q, "number or host")
-	if n, err := strconv.Atoi(answer); err == nil && n >= 1 && n <= len(hosts) {
-		return hosts[n-1]
-	}
-	for _, h := range hosts {
-		if h == answer {
-			return h
-		}
+	if k := f.pick(q, "number or host", opts...); k > 0 {
+		return hosts[k-1]
 	}
 	return ""
 }
@@ -467,10 +465,10 @@ func (f *flow) namespace() (string, string) {
 func (f *flow) readDB(label, answer string) (dbcheck.Side, bool) {
 	t, err := dbcheck.Parse(answer)
 	if err != nil {
-		f.u.Note(ui.Fail, err.Error())
+		f.t.Note(ui.Fail, err.Error())
 		return dbcheck.Side{}, false
 	}
-	live := f.u.StartFlow(label, "asking "+t.String()+" what it is")
+	live := f.t.Start(label, "asking "+t.String()+" what it is")
 	p := dbcheck.Identify(f.ctx, f.dial, &t)
 	if !p.Reachable {
 		live.Done(ui.Fail, t.String()+": "+p.Error)
@@ -484,10 +482,10 @@ func (f *flow) readDB(label, answer string) (dbcheck.Side, bool) {
 	}
 	live.Done(mark, strings.TrimSpace(t.Engine.Name()+" "+side.Version())+"  ·  "+t.String())
 	if side.Catalog.Error != "" {
-		f.u.Line("", side.Catalog.Error)
+		f.t.Line("", side.Catalog.Error)
 	}
 	if n := len(side.Catalog.Databases); n > 0 {
-		f.u.Line("", plural(n, "", "database", "databases")+": "+strings.Join(side.Catalog.Databases, ", "))
+		f.t.Line("", plural(n, "", "database", "databases")+": "+strings.Join(side.Catalog.Databases, ", "))
 	}
 	return side, true
 }
@@ -496,7 +494,7 @@ func (f *flow) readDB(label, answer string) (dbcheck.Side, bool) {
 // what it is, then asks how much moves and where to. It reads, checks and
 // plans, and changes nothing on either side.
 func (f *flow) database(prefill string) error {
-	f.u.Section("A database")
+	f.t.Section("A database")
 	hint := "host[:port] or a connection string; a password in it is used for this run only, never saved"
 	if prefill != "" {
 		hint = "Enter for " + prefill + ", or [user@]host[:port][/database] or a connection string"
@@ -512,26 +510,24 @@ func (f *flow) database(prefill string) error {
 	if !ok {
 		return f.stop("Nothing was changed.")
 	}
-	hosts := f.state.Source.Hosts
-	f.state.Source = workspace.Source{Kind: "database", Hosts: hosts, Database: src.Target.String(),
+	hosts := f.part.Source.Hosts
+	f.part.Source = workspace.Source{Kind: "database", Hosts: hosts, Database: src.Target.String(),
 		Engine: string(src.Target.Engine), Version: src.Version()}
 	if err := f.save(workspace.StageSource); err != nil {
 		return err
 	}
 
-	f.u.Section("Scope")
+	f.t.Section("Scope")
 	dbs := src.Catalog.Databases
+	one := opt("One database", "pick it next")
 	if name := src.Target.Database; name != "" {
-		f.u.Choice("1", ui.Item, "Just "+name, 22, "one database")
-	} else {
-		f.u.Choice("1", ui.Item, "One database", 22, "pick it next")
+		one = opt("Just "+name, "one database")
 	}
 	whole := "every database on the server"
 	if len(dbs) > 0 {
 		whole = plural(len(dbs), "", "database", "databases")
 	}
-	f.u.Choice("2", ui.Item, "The whole server", 22, whole)
-	switch f.pick("Move what?", "1 or 2", 2) {
+	switch f.pick("Move what?", "1 or 2", one, opt("The whole server", whole)) {
 	case 1:
 		if src.Target.Database == "" {
 			name := f.oneDatabase(dbs)
@@ -539,7 +535,7 @@ func (f *flow) database(prefill string) error {
 				return f.stop("No database chosen.")
 			}
 			src.Target.Database = name
-			live := f.u.StartFlow("Source", "reading "+name+", read-only")
+			live := f.t.Start("Source", "reading "+name+", read-only")
 			src.Catalog = dbcheck.ReadCatalog(f.ctx, f.db, src.Target)
 			mark := ui.OK
 			if !src.Catalog.Read {
@@ -547,30 +543,30 @@ func (f *flow) database(prefill string) error {
 			}
 			live.Done(mark, src.Target.String())
 			if src.Catalog.Error != "" {
-				f.u.Line("", src.Catalog.Error)
+				f.t.Line("", src.Catalog.Error)
 			}
-			f.state.Source.Database = src.Target.String()
+			f.part.Source.Database = src.Target.String()
 		}
-		f.state.Scope = &workspace.Scope{Kind: "database", Items: []string{src.Target.Database}}
+		f.part.Scope = &workspace.Scope{Kind: "database", Items: []string{src.Target.Database}}
 	case 2:
-		f.state.Scope = &workspace.Scope{Kind: "server", Items: dbs}
+		f.part.Scope = &workspace.Scope{Kind: "server", Items: dbs}
 	default:
 		return f.stop("Nothing chosen.")
 	}
 	if err := f.save(workspace.StageScope); err != nil {
 		return err
 	}
-	wholeServer := f.state.Scope.Kind == "server"
+	wholeServer := f.part.Scope.Kind == "server"
 
-	f.u.Section("Destination")
-	f.u.Choice("1", ui.Item, "Another database", 22, "a server you point at; it copies straight from the source")
-	f.u.Choice("2", ui.Item, "A Kubernetes namespace", 22, "a new database on a cluster in your kubeconfig")
-	f.u.Choice("3", ui.Item, "A server (VM)", 22, "a new database on a machine you name")
+	f.t.Section("Destination")
 	engine := strings.TrimSpace(src.Target.Engine.Name() + " " + src.Version())
 	var checks []dbcheck.Check
 	var plan []dbcheck.Step
 	next := dbcheck.NotBuilt(src.Target.Engine)
-	switch f.pick("Move to?", "1, 2 or 3", 3) {
+	switch f.pick("Move to?", "1, 2 or 3",
+		opt("Another database", "a server you point at; it copies straight from the source"),
+		opt("A Kubernetes namespace", "a new database on a cluster in your kubeconfig"),
+		opt("A server (VM)", "a new database on a machine you name")) {
 	case 1:
 		a := f.ask("Where is the destination database?", "host[:port] or a connection string")
 		if a == "" {
@@ -580,7 +576,7 @@ func (f *flow) database(prefill string) error {
 		if !ok {
 			return f.stop("Nothing was changed.")
 		}
-		f.state.Destination = &workspace.Destination{Kind: "database", Database: dst.Target.String(),
+		f.part.Destination = &workspace.Destination{Kind: "database", Database: dst.Target.String(),
 			Engine: string(dst.Target.Engine), Version: dst.Version()}
 		checks = append(dbcheck.SourceChecks(src), dbcheck.DestinationChecks(src, dst)...)
 		plan = dbcheck.DatabasePlan(src, dst, wholeServer)
@@ -589,7 +585,7 @@ func (f *flow) database(prefill string) error {
 		if ns == "" {
 			return f.stop("No destination given.")
 		}
-		f.state.Destination = &workspace.Destination{Kind: "namespace", Context: ctxName, Namespace: ns, Engine: string(src.Target.Engine)}
+		f.part.Destination = &workspace.Destination{Kind: "namespace", Context: ctxName, Namespace: ns, Engine: string(src.Target.Engine)}
 		label := "a new " + engine + " in namespace " + ns + " on " + ctxName
 		checks = append(dbcheck.SourceChecks(src), dbcheck.PathCheck(src))
 		plan = append([]dbcheck.Step{{Where: "destination", Text: "Start " + label + " for the move."}}, dbcheck.DatabasePlanTo(src, label, wholeServer)...)
@@ -599,7 +595,7 @@ func (f *flow) database(prefill string) error {
 		if h == "" {
 			return f.stop("No destination given.")
 		}
-		f.state.Destination = &workspace.Destination{Kind: "vm", Host: h, Engine: string(src.Target.Engine)}
+		f.part.Destination = &workspace.Destination{Kind: "vm", Host: h, Engine: string(src.Target.Engine)}
 		label := "a new " + engine + " on " + h
 		checks = append(dbcheck.SourceChecks(src), dbcheck.PathCheck(src))
 		plan = append([]dbcheck.Step{{Where: "destination", Text: "Install and start " + label + " for the move."}}, dbcheck.DatabasePlanTo(src, label, wholeServer)...)
@@ -611,36 +607,36 @@ func (f *flow) database(prefill string) error {
 		return err
 	}
 
-	f.u.Section("Checks")
+	f.t.Section("Checks")
 	f.printChecks(checks)
-	f.state.Checks = checks
+	f.part.Checks = checks
 	if err := f.save(workspace.StageChecks); err != nil {
 		return err
 	}
-	f.u.Section("Plan")
+	f.t.Section("Plan")
 	f.printPlan(plan)
-	f.state.Plan, f.state.Next = plan, next
+	f.part.Plan, f.part.Next = plan, next
 	if err := f.save(workspace.StagePlan); err != nil {
 		return err
 	}
-	f.u.Blank()
-	f.u.Text(next)
-	f.u.Text("Nothing was changed on either database. The checks and the plan are saved in " + workspace.Path(f.dir) + ".")
-	f.u.Blank()
+	f.t.Blank()
+	f.t.Text(next)
+	f.t.Text("Nothing was changed on either database. The checks and the plan are saved in " + workspace.Path(f.dir) + ".")
+	f.t.Blank()
 	return nil
 }
 
 func (f *flow) oneDatabase(dbs []string) string {
+	if len(dbs) == 0 {
+		return f.ask("Which database?", "name")
+	}
+	opts := make([]ui.Option, len(dbs))
 	for i, d := range dbs {
-		f.u.Choice(strconv.Itoa(i+1), ui.Item, d, 0, "")
+		opts[i] = opt(d, "")
 	}
-	hint := "name"
-	if len(dbs) > 0 {
-		hint = "number or name"
-	}
-	answer := f.ask("Which database?", hint)
-	if n, err := strconv.Atoi(answer); err == nil && n >= 1 && n <= len(dbs) {
-		return dbs[n-1]
+	k, answer := f.t.Pick("Which database?", "number or name", opts)
+	if k > 0 {
+		return dbs[k-1]
 	}
 	return answer
 }
@@ -656,18 +652,18 @@ func (f *flow) printChecks(cs []dbcheck.Check) {
 		case dbcheck.Fail:
 			mark = ui.Fail
 		}
-		f.u.Row(mark, c.Name, c.Detail)
+		f.t.Row(mark, c.Name, c.Detail)
 		if c.Fix != "" {
 			fix := c.Fix
 			if c.SourceChange {
 				fix = "On the source, by you: " + fix
 			}
-			f.u.Line("", fix)
+			f.t.Line("", fix)
 		}
 	}
 	pass, warn, fail, unknown := dbcheck.Counts(cs)
-	f.u.Blank()
-	f.u.Text(fmt.Sprintf("%d passed, %d to look at, %d blocking, %d checked when the copy starts", pass, warn, fail, unknown))
+	f.t.Blank()
+	f.t.Text(fmt.Sprintf("%d passed, %d to look at, %d blocking, %d checked when the copy starts", pass, warn, fail, unknown))
 }
 
 func (f *flow) printPlan(steps []dbcheck.Step) {
@@ -676,7 +672,7 @@ func (f *flow) printPlan(steps []dbcheck.Step) {
 		if where == "you" {
 			where = "you decide"
 		}
-		f.u.Row(ui.Item, strconv.Itoa(i+1)+"  "+where, s.Text)
+		f.t.Row(ui.Item, strconv.Itoa(i+1)+"  "+where, s.Text)
 	}
 }
 

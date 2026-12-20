@@ -49,13 +49,16 @@ var wrapper []byte
 const usage = `komolos-agent: customer-side komolos tasks.
 
 Start here:
-  komolos-agent init [DIR] [--check] [--kubeconfig FILE]
+  komolos-agent init [DIR] [--check] [--plain] [--kubeconfig FILE]
                                                 open a move in DIR (default: this folder; the move's
                                                 state goes in DIR/komolos.yaml), choose a source, then
                                                 scope, destination, read-only checks and the plan.
                                                 Sources: Kubernetes contexts, Linux servers over SSH,
                                                 or a database you point at. Cloud accounts are listed;
                                                 picking one comes in a later version.
+                                                On a terminal it runs full screen, with each source as
+                                                a job you can leave running; --plain (or NO_COLOR) uses
+                                                numbered lines instead.
   komolos-agent                                 the same as init in this folder
   komolos-agent --json [--check]                the sources as JSON, for scripts; asks nothing
 
@@ -156,6 +159,9 @@ func main() {
 		}
 		if errors.Is(err, errIssues) {
 			os.Exit(3)
+		}
+		if errors.Is(err, errNotApplied) {
+			os.Exit(exitNotApplied)
 		}
 		os.Exit(1)
 	}

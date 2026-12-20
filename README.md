@@ -107,22 +107,50 @@ komolos-agent init [DIR]   # workspace in DIR/komolos.yaml (default: this folder
 komolos-agent              # the same as init in this folder
 komolos-agent --check      # also confirm each session with its provider first
 komolos-agent --json       # the sources as JSON, for scripts; asks nothing, writes nothing
+komolos-agent --plain      # numbered lines and typed answers instead of the full screen
 ```
 
-On a terminal it opens with the komolos logo and a small animation (packets
-travelling from a cloud to an onshore rack) while it reads the logins. In a
-narrow window it shows the logo without the scene; with `CI` set it does not
-animate; off a terminal, in a pipe or with `--json` it prints none of it.
-`NO_COLOR` turns colour off and `KOMOLOS_NO_BANNER=1` hides the logo.
+On a terminal at least 72 columns by 20 rows it opens full screen: the
+komolos logo with a small animation (packets travelling from a cloud to an
+onshore rack) while it reads the logins, then **Choose source**. Each source
+you pick becomes a **job** with its own view, and the jobs run side by side:
+while a database is being read you can go back, pick a second database or a
+cluster, and come back to the first without losing its place.
+
+| Key | What it does |
+| --- | --- |
+| `↑` `↓` (or `j` `k`) and `enter` | move and pick; the numbers still work |
+| `tab` / `shift+tab` | the next or previous job |
+| `esc` | back to Choose source; running jobs keep going |
+| `c` | check the logins with their providers (read-only) as a job of its own |
+| `r` | read the logins again |
+| `q` or `ctrl+c` | quit; with jobs still running it asks you to press again |
+
+The jobs panel on the left (in a window 96 columns or wider) shows every job
+with a spinner while it works, an amber mark when it waits for you, and a tick
+or a cross when it ends, plus the sources already saved in `komolos.yaml`.
+Each job shows a stage tracker (source, scope, destination, checks, plan), a
+live status line while it works, and its question in a box at the bottom. The
+bottom line shows the move folder, the job you are on and its stage.
+Passwords are hidden as you type them and in the answer shown afterwards.
+
+The full-screen view is left out, and the numbered line-by-line screen is used
+instead, with `--plain`, with `NO_COLOR` set (no colour either), with
+`TERM=dumb` or `KOMOLOS_PLAIN=1`, in a smaller window, off a terminal, in a
+pipe and with `--json`. The line screen shows the logo with the animation on a
+terminal, without the scene in a narrow window, and without animating when
+`CI` is set; `KOMOLOS_NO_BANNER=1` hides the logo. In the line screen a typed
+password is not hidden by the terminal, so prefer a connection string without
+one, or `PGPASSWORD`/`MYSQL_PWD`, there.
 
 **Choose source** lists signed-in accounts first, then providers you are not
-signed in to, then on-premises and bare metal. Pick by number:
+signed in to, then on-premises and bare metal:
 
 - **A Kubernetes context** is the source cluster.
 - **Servers** are Linux servers over SSH, read-only.
 - **A database** is a database server you point at, read-only.
 - **Cloud accounts** (AWS, Azure, Google Cloud, Oracle, DigitalOcean, Hetzner)
-  are listed so you can see what this machine reaches, but are not numbered:
+  are listed so you can see what this machine reaches, but cannot be picked:
   picking one comes with Build the move, in a later version.
 
 Picking an expired Kubernetes context runs the provider's own sign-in
@@ -130,16 +158,32 @@ Picking an expired Kubernetes context runs the provider's own sign-in
 handed over, then reads the logins again. Off a terminal, or with
 `--no-input`, the screen is printed once and nothing else runs or is saved.
 
-`komolos.yaml` is written once you pick a source and saved again after each
-stage: source, scope, destination, checks, plan. It holds names, addresses,
-answers, check results and the plan, never a password, token or key. If the
-folder already holds a move, `init` asks before replacing it.
+### One move, several sources
+
+`komolos.yaml` is the move. Each source you pick is a **part** of it, saved
+once you pick it and again after each stage: source, scope, destination,
+checks, plan. A move can hold a cluster, two databases and a set of servers
+at once. The file holds names, addresses, answers, check results and the
+plan, never a password, token or key. Running `init` again in the same folder
+adds to the move; it does not replace what is there.
+
+Several jobs in one window, and `komolos-agent init` running in a second
+terminal on the same folder, can save at the same time. Each save takes a
+lock file, `komolos.yaml.lock` (it names the process and host holding it),
+reads the file again, changes only its own part and replaces the file in one
+step, so no save is lost and the file is never half written. A save waits up
+to 10 seconds for the lock; a lock left behind by a process that died is
+taken over after 30 seconds. Parts saved from another terminal show up in the
+jobs panel within a couple of seconds.
+
+Files written by earlier builds (`schema_version: "0.1"`, one source) are read
+as a move with one part and saved in the new layout (`"0.2"`).
 
 What happens next depends on the source:
 
 | Source | Scope | Destination | Then |
 | --- | --- | --- | --- |
-| Kubernetes context | one namespace | another context | the [namespace move](#migrating-a-kubernetes-namespace): plan first, nothing written until you type `yes`; anything else prints the `--migrate k8s` command for later |
+| Kubernetes context | one namespace | another context | the [namespace move](#migrating-a-kubernetes-namespace): plan first, nothing written until you type `yes`; anything else prints the `--migrate k8s` command for later. In the full-screen view it asks first, then hands the terminal over to the copy and comes back when it ends |
 | Servers | everything, one server, or one database on a server | servers (VMs) or a Kubernetes namespace | the read-only [SSH inventory](#ssh-mode-linux-servers-anywhere) into `inventory-ssh.json` next to `komolos.yaml`, then the plan. Build the move and the node agents are not in this build yet |
 | A database | one database or the whole server | another database, a Kubernetes namespace or a server (VM) | read-only checks on both ends, then the plan. Running it is not in this build yet |
 
@@ -444,7 +488,8 @@ A folder (`komolos-migration-<namespace>-<time>`, or `-o DIR`) with
 `kubectl apply -f`), and `report.json`: what was created, skipped and flagged,
 bytes and files per volume, and whether each workload became ready. The folder
 is owner-only because it contains the namespace's Secrets. The exit code is 0
-on success, 3 if it finished but something needs attention, 1 on error.
+on success, 3 if it finished but something needs attention, 4 if you did not
+type `yes` so nothing was applied, 1 on error.
 
 A complete laptop demo with two local clusters is in
 [examples/kubernetes-migration](examples/kubernetes-migration/).
