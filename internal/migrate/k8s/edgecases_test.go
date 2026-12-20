@@ -274,3 +274,53 @@ func TestPlanNamesTheRealReasonForUncopiedVolumes(t *testing.T) {
 		t.Errorf("plan output:\n%s", out)
 	}
 }
+
+func TestSourceGuardDatabase(t *testing.T) {
+	db := &Database{User: "postgres", Name: "shop", srcNS: "shop"}
+	ok := append(db.psqlArgs("postgres-0", "postgres", "shop"), "-c", readOnlySet, "-c", sqlUserBytes)
+	if err := sourceGuard(ok); err != nil {
+		t.Fatalf("read-only query refused: %v", err)
+	}
+	bad := [][]string{
+		append(db.psqlArgs("postgres-0", "postgres", "shop"), "-c", "DROP TABLE orders"),
+		append(db.psqlArgs("postgres-0", "postgres", "shop"), "-c", readOnlySet, "-c", "SELECT 1; DROP TABLE orders"),
+		append(db.psqlArgs("postgres-0", "postgres", "shop"), "-c", "SELECT 1", "-c", readOnlySet, "-c", "SELECT 1"),
+		{"exec", "postgres-0", "-n", "shop", "--", "pg_dump", "-U", "postgres", "-d", "shop"},
+		{"exec", "postgres-0", "-n", "shop", "--", "pg_dump", "--schema-only", "-f", "/tmp/x"},
+		{"scale", "deployment/web", "--replicas=0"},
+		{"apply", "-f", "-"},
+	}
+	for _, b := range bad {
+		if sourceGuard(b) == nil {
+			t.Errorf("allowed on source: %v", b)
+		}
+	}
+	if err := sourceGuard([]string{"exec", "postgres-0", "-n", "shop", "-c", "postgres", "--", "pg_dump", "-U", "postgres", "-d", "shop", "--schema-only", "--no-owner"}); err != nil {
+		t.Errorf("schema dump refused: %v", err)
+	}
+}
+
+func TestIsPostgresImage(t *testing.T) {
+	for img, want := range map[string]bool{
+		"postgres:16-alpine": true, "docker.io/library/postgres:16": true, "bitnami/postgresql:16": true,
+		"postgis/postgis:16-3.4": true, "prometheuscommunity/postgres-exporter:v0.15": false, "nginx:alpine": false,
+	} {
+		if isPostgresImage(img) != want {
+			t.Errorf("%s: want %v", img, want)
+		}
+	}
+}
+
+func TestHoldWorkloads(t *testing.T) {
+	objs := []Object{
+		{"kind": "StatefulSet", "metadata": Object{"name": "postgres"}, "spec": Object{"replicas": float64(1)}},
+		{"kind": "Deployment", "metadata": Object{"name": "web"}, "spec": Object{"replicas": float64(3)}},
+	}
+	holdWorkloads(objs, []Database{{Workload: "StatefulSet/postgres"}})
+	if replicasOf(objs[0]) != 1 {
+		t.Error("database workload must keep its replicas")
+	}
+	if replicasOf(objs[1]) != 0 || origReplicas(objs[1]) != 3 {
+		t.Errorf("web: replicas %d, original %d", replicasOf(objs[1]), origReplicas(objs[1]))
+	}
+}

@@ -66,6 +66,8 @@ func sourceGuard(args []string) error {
 		return errNotAllowed
 	}
 	switch args[0] {
+	case "wait":
+		return nil // waits only read status
 	case "get", "version", "api-resources":
 		for _, a := range args {
 			if a == "--watch" || a == "-w" {
@@ -94,8 +96,47 @@ func sourceGuard(args []string) error {
 		if len(cmd) == 5 && cmd[0] == "sh" && cmd[1] == "-c" && cmd[2] == verifyScript && cmd[3] == "sh" {
 			return nil
 		}
+		if sourceSQLAllowed(cmd) || sourceDumpAllowed(cmd) {
+			return nil
+		}
 	}
 	return errNotAllowed
+}
+
+// sourceSQLAllowed accepts psql runs that first make the session read-only,
+// then run one query. Database changes on the source go through the separate
+// writer client and are limited to allowedSourceStatements.
+func sourceSQLAllowed(cmd []string) bool {
+	if len(cmd) < 5 || cmd[0] != "psql" {
+		return false
+	}
+	n := len(cmd)
+	if cmd[n-4] != "-c" || cmd[n-3] != readOnlySet || cmd[n-2] != "-c" {
+		return false
+	}
+	for _, a := range cmd[1 : n-4] {
+		if a == "-c" || a == "-f" || strings.HasPrefix(a, "--command") || strings.HasPrefix(a, "--file") {
+			return false
+		}
+	}
+	return !strings.Contains(cmd[n-1], ";")
+}
+
+// sourceDumpAllowed accepts pg_dump of the schema only.
+func sourceDumpAllowed(cmd []string) bool {
+	if len(cmd) == 0 || cmd[0] != "pg_dump" {
+		return false
+	}
+	schemaOnly := false
+	for _, a := range cmd[1:] {
+		switch {
+		case a == "--schema-only":
+			schemaOnly = true
+		case a == "-f" || strings.HasPrefix(a, "--file") || a == "-c" || a == "--clean":
+			return false
+		}
+	}
+	return schemaOnly
 }
 
 func indexOf(s []string, v string) int {

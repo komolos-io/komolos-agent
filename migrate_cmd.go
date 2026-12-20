@@ -53,7 +53,8 @@ func runMigrate(ctx context.Context, args []string, plan bool, stdin io.Reader) 
 	wait := fs.Duration("wait", 5*time.Minute, "how long to wait for workloads to become ready")
 	skipData := fs.Bool("skip-data", false, "move configuration and workloads only, not volume data")
 	overwrite := fs.Bool("overwrite", false, "replace objects that already exist on the destination")
-	yes := fs.Bool("yes", false, "do not ask for confirmation")
+	yes := fs.Bool("yes", false, "do not ask for confirmation (also cuts a database over without asking)")
+	dbEndpoint := fs.String("db-endpoint", "", "host:port where the destination reaches the source database (default: a temporary NodePort service on the source)")
 	out := fs.String("o", "", "folder for manifests.json and report.json (default: komolos-migration-<namespace>-<time>)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -75,6 +76,19 @@ func runMigrate(ctx context.Context, args []string, plan bool, stdin io.Reader) 
 		Options: k8s.Options{Namespace: *ns, ToNamespace: *toNS, StorageClass: classes, IngressClass: ingress,
 			IncludeSecret: *secrets, KeepCronJobsActive: *cronActive},
 		HelperImage: *helper, Wait: *wait, SkipData: *skipData, Overwrite: *overwrite, OutDir: dir, UI: u,
+		DBEndpoint: *dbEndpoint,
+	}
+	reader := bufio.NewReader(stdin)
+	if !*yes {
+		cfg.ConfirmCutover = func(db *k8s.Database) bool {
+			u.Blank()
+			u.Text("The destination is in sync and keeps receiving every write.")
+			u.Text("Cutting over stops the workloads on " + *from + " and starts them on " + *to + ".")
+			u.Prompt("Cut over now?")
+			answer, _ := reader.ReadString('\n')
+			u.Blank()
+			return strings.TrimSpace(strings.ToLower(answer)) == "yes"
+		}
 	}
 
 	title := "Kubernetes migration"
@@ -109,7 +123,7 @@ func runMigrate(ctx context.Context, args []string, plan bool, stdin io.Reader) 
 	}
 	if !*yes {
 		u.Prompt("Apply to " + *to + "?")
-		answer, _ := bufio.NewReader(stdin).ReadString('\n')
+		answer, _ := reader.ReadString('\n')
 		if strings.TrimSpace(strings.ToLower(answer)) != "yes" {
 			u.Blank()
 			return errReported{errors.New("not applied")}
@@ -147,7 +161,26 @@ func printResult(u *ui.UI, r *k8s.Report, dir string) {
 	default:
 		u.Section("Finished with issues in " + took)
 	}
-	u.Text("Source unchanged. Report: " + dir + string(os.PathSeparator) + "report.json")
+	for _, d := range r.Databases {
+		if d.CutoverDone {
+			u.KV("Writes paused", fmt.Sprintf("%.1f s", d.PauseSeconds), "")
+			u.KV("Rows checked", fmt.Sprintf("%d tables", len(d.Tables)), d.Verified)
+		}
+	}
+	changed := false
+	for _, d := range r.Databases {
+		if len(d.ScaledDown) > 0 {
+			changed = true
+			u.Text("Source workloads were stopped at cutover. To roll back:")
+			for _, s := range d.ScaledDown {
+				u.Text(fmt.Sprintf("  kubectl --context %s -n %s scale %s/%s --replicas=%d", r.SourceContext, r.Namespace, strings.ToLower(s.Kind), s.Name, s.Replicas))
+			}
+		}
+	}
+	if !changed {
+		u.Text("Source unchanged.")
+	}
+	u.Text("Report: " + dir + string(os.PathSeparator) + "report.json")
 	u.Blank()
 }
 
