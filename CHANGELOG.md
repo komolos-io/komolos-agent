@@ -4,17 +4,32 @@
 
 ### Added
 
-- Running `komolos-agent` with no mode flag starts the guided flow. Its first
-  stage, Choose source, lists the AWS, Azure, Google Cloud, Oracle Cloud,
+- `komolos-agent init [DIR]` (also plain `komolos-agent`) starts a move: it
+  opens the workspace `DIR/komolos.yaml`, shows Choose source, then asks the
+  scope and the destination, runs read-only checks and shows the plan, saving
+  after each stage. It asks before replacing an existing move.
+- Choose source lists the AWS, Azure, Google Cloud, Oracle Cloud,
   DigitalOcean, Hetzner Cloud and kubeconfig logins already on the machine,
   marks each active, not checked or expired, and runs the provider's own
-  sign-in for an expired one. Reads the CLIs' files only, stores no
-  credentials and makes no network calls unless `--check` is given. The source
-  picked feeds the next stage: a Kubernetes context goes on to a namespace move
-  (plan first, nothing written without `yes`), Linux servers go on to the SSH
-  inventory. `--json` prints the sources for scripts and asks nothing.
+  sign-in for an expired Kubernetes context. Cloud accounts are listed but not
+  pickable yet. Reads the CLIs' files only, stores no credentials and makes no
+  network calls unless `--check` is given. `--json` prints the sources.
+- Two sources you point at: Linux servers over SSH (scope: everything, one
+  server or one database on it) and a database by host or connection string.
+  For a database it identifies PostgreSQL, MySQL and MariaDB without signing
+  in, reads the catalog read-only with `psql` or `mysql`, checks replication
+  readiness on both ends, and plans a direct source-to-destination copy.
+  Passwords are used for the run only and never printed or saved.
+- A welcome screen with the logo and a short animation while logins are read,
+  and a moving-packet line while a database is probed. Off a terminal, with
+  `--json`, in CI or in a narrow window it is reduced or left out.
 - The mode flags (`--collect`, `--reads`, `--plan`, `--migrate`) still run one
-  stage directly, for scripts.
+  stage directly, for scripts and CI.
+
+### Not in this build
+
+- Running a database plan, Build the move and node agents for servers, moving
+  a whole cluster, and picking a cloud account.
 
 ### Removed
 

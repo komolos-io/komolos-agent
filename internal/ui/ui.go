@@ -51,6 +51,7 @@ type UI struct {
 	w     io.Writer
 	color bool
 	live  bool
+	width int // terminal columns, 0 when unknown
 	mu    sync.Mutex
 }
 
@@ -61,6 +62,7 @@ func New(w io.Writer) *UI {
 	if f, ok := w.(*os.File); ok && isTerminal(f) && os.Getenv("TERM") != "dumb" {
 		u.live = true
 		u.color = os.Getenv("NO_COLOR") == "" && enableVT(f)
+		u.width = termWidth(f)
 	}
 	return u
 }
@@ -100,16 +102,24 @@ func (u *UI) Banner(title, version string) {
 			u.println("  " + u.paint(gradient[i%len(gradient)]+bold, line))
 		}
 	}
+	// The welcome screen already showed the version: show it once per run.
+	if u.live && versionShown.Load() {
+		version = ""
+	}
 	gap := Width - utf8.RuneCountInString(title) - utf8.RuneCountInString(version)
 	if gap < 2 {
 		gap = 2
 	}
 	u.println("")
-	u.println("  " + u.paint(bold, title) + strings.Repeat(" ", gap) + u.paint(dim, version))
+	line := "  " + u.paint(bold, title)
+	if version != "" {
+		line += strings.Repeat(" ", gap) + u.paint(dim, version)
+	}
+	u.println(line)
 	u.println("")
 }
 
-var logoShown atomic.Bool
+var logoShown, versionShown atomic.Bool
 
 // KV prints an aligned "label  value" header line with an optional dim note.
 func (u *UI) KV(label, value, note string) {
@@ -234,16 +244,27 @@ type Live struct {
 	quit   chan struct{}
 	done   chan struct{}
 	once   sync.Once
+	frames []string
 }
 
 var spinner = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 // Start begins a live line with a label and a status text.
 func (u *UI) Start(label, status string) *Live {
-	l := &Live{u: u, label: label, status: status, start: time.Now(), quit: make(chan struct{}), done: make(chan struct{})}
+	l := &Live{u: u, label: label, status: status, start: time.Now(), quit: make(chan struct{}), done: make(chan struct{}), frames: spinner}
 	go l.loop()
 	return l
 }
+
+// StartFlow is Start with a small packet travelling along a line in place of
+// the spinner, for steps that reach across the network.
+func (u *UI) StartFlow(label, status string) *Live {
+	l := &Live{u: u, label: label, status: status, start: time.Now(), quit: make(chan struct{}), done: make(chan struct{}), frames: flowFrames}
+	go l.loop()
+	return l
+}
+
+var flowFrames = []string{"●∙∙∙∙", "•●∙∙∙", "∙•●∙∙", "∙∙•●∙", "∙∙∙•●", "∙∙∙∙•", "∙∙∙∙∙"}
 
 // Set replaces the status text.
 func (l *Live) Set(status string) {
@@ -299,7 +320,7 @@ func (l *Live) loop() {
 			}
 			l.mu.Unlock()
 			l.u.mu.Lock()
-			fmt.Fprint(l.u.w, clearL+"  "+l.u.paint(aqua, spinner[i%len(spinner)])+"  "+pad(l.label, labelWidth)+l.u.paint(dim, status))
+			fmt.Fprint(l.u.w, clearL+"  "+l.u.paint(aqua, l.frames[i%len(l.frames)])+"  "+pad(l.label, labelWidth)+l.u.paint(dim, status))
 			l.u.mu.Unlock()
 		}
 	}

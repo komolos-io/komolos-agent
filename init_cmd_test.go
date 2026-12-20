@@ -1,0 +1,313 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/komolos-io/komolos-agent/internal/dbcheck"
+	"github.com/komolos-io/komolos-agent/internal/sessions"
+	"github.com/komolos-io/komolos-agent/internal/ui"
+	"github.com/komolos-io/komolos-agent/internal/workspace"
+)
+
+const secret = "s3cr3t-Pa55"
+
+const pgOut = "version\t16.4\ndatabase\tshop\nsize_bytes\t1500000000\nwal_level\tlogical\nmax_replication_slots\t10\nmax_wal_senders\t10\ncan_replicate\ttrue\nuser_tables\t42\ntables_without_pk\t0\ndatabases\tpostgres,shop,analytics\n"
+
+// fakes stands in for everything the flow reaches outside itself.
+type fakes struct {
+	migrated  [][]string
+	collected [][]string
+	answer    error
+	files     map[string]bool
+	stages    []string
+	yaml      string
+	runs      []dbcheck.Command
+	dbReply   map[string]string // client name: output
+	listening func(address string) bool
+}
+
+func (f *fakes) st() stages {
+	return stages{
+		migrate: func(_ context.Context, args []string, in io.Reader) error {
+			if _, ok := in.(*bufio.Reader); !ok {
+				panic("migration must read from the shared reader")
+			}
+			f.migrated = append(f.migrated, args)
+			return f.answer
+		},
+		collect: func(_ context.Context, args []string) error {
+			f.collected = append(f.collected, args)
+			return nil
+		},
+		exists: func(p string) bool { return f.files[p] },
+		dial: func(_ context.Context, address string) (net.Conn, error) {
+			if f.listening == nil || !f.listening(address) {
+				return nil, errors.New("dial tcp " + address + ": connect: connection refused")
+			}
+			a, b := net.Pipe()
+			go func() {
+				defer b.Close()
+				req := make([]byte, 8)
+				if _, err := io.ReadFull(b, req); err == nil && binary.BigEndian.Uint32(req[4:]) == 80877103 {
+					b.Write([]byte{'N'})
+				}
+			}()
+			return a, nil
+		},
+		db: dbcheck.Env{
+			LookPath: func(n string) (string, error) { return "/usr/bin/" + n, nil },
+			Now:      func() time.Time { return time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC) },
+			Run: func(_ context.Context, c dbcheck.Command) (string, error) {
+				f.runs = append(f.runs, c)
+				if out, ok := f.dbReply[c.Name]; ok {
+					return out, nil
+				}
+				return "", errors.New("FATAL: password authentication failed (" + secret + ")")
+			},
+		},
+		save: func(_ string, s *workspace.State) error {
+			f.stages = append(f.stages, s.Stage)
+			var b bytes.Buffer
+			if err := workspace.Write(&b, s); err != nil {
+				return err
+			}
+			f.yaml = b.String()
+			return nil
+		},
+	}
+}
+
+func kube(name string, st sessions.Status) sessions.Session {
+	return sessions.Session{Provider: sessions.Kubernetes, Name: name, Status: st, Detail: "server " + name + ".example:6443"}
+}
+
+func report() *sessions.Report {
+	return &sessions.Report{Sessions: []sessions.Session{
+		{Provider: sessions.AWS, Name: "prod", Status: sessions.Active},
+		kube("eks-prod", sessions.Unverified), kube("lagos", sessions.Unverified), kube("old", sessions.Expired),
+	}}
+}
+
+func run(t *testing.T, f *fakes, c *sessions.Choice, input string) (string, error) {
+	t.Helper()
+	if c.Report == nil {
+		c.Report = report()
+	}
+	var out bytes.Buffer
+	fl := &flow{stages: f.st(), ctx: context.Background(), u: ui.Plain(&out),
+		in: bufio.NewReader(strings.NewReader(input)), dir: "move", kubeconfig: "k.yaml",
+		report: c.Report, state: workspace.New("test", time.Now())}
+	err := fl.next(c)
+	return out.String(), err
+}
+
+func kubeChoice() *sessions.Choice {
+	r := report()
+	return &sessions.Choice{Kind: "session", Session: r.Sessions[1], Report: r}
+}
+
+func TestInitKubernetesHandsOverToMigrate(t *testing.T) {
+	f := &fakes{}
+	out, err := run(t, f, kubeChoice(), "shop\n1\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "--from eks-prod --to lagos -n shop --kubeconfig k.yaml"
+	if len(f.migrated) != 1 || strings.Join(f.migrated[0], " ") != want {
+		t.Fatalf("migrate args %v, want %q\n%s", f.migrated, want, out)
+	}
+	// The source and the AWS account are not offered as destinations.
+	if strings.Contains(out, "eks-prod.example") || strings.Contains(out, " prod ") || !strings.Contains(out, "old") {
+		t.Errorf("destinations:\n%s", out)
+	}
+	if strings.Join(f.stages, ",") != "choose-source,scope,destination,plan" {
+		t.Errorf("saves %v", f.stages)
+	}
+	for _, s := range []string{`context: "lagos"`, `namespace: "shop"`, `kind: "kubernetes"`} {
+		if !strings.Contains(f.yaml, s) {
+			t.Errorf("komolos.yaml lacks %s:\n%s", s, f.yaml)
+		}
+	}
+}
+
+func TestInitKubernetesDeclined(t *testing.T) {
+	f := &fakes{answer: errReported{errNotApplied}}
+	out, err := run(t, f, kubeChoice(), "shop\nlagos\n")
+	if err != nil {
+		t.Fatalf("declining the plan is not an error: %v", err)
+	}
+	if !strings.Contains(out, "Nothing was written") || !strings.Contains(f.yaml, "Not applied. To apply later: komolos-agent --migrate k8s --from eks-prod --to lagos -n shop") {
+		t.Errorf("output:\n%s\n%s", out, f.yaml)
+	}
+}
+
+func TestInitKubernetesStopsWithoutAnswers(t *testing.T) {
+	for _, input := range []string{"", "shop\n9\n", "shop\n\n"} {
+		f := &fakes{}
+		out, err := run(t, f, kubeChoice(), input)
+		if err != nil || len(f.migrated) != 0 || !strings.Contains(out, "What was chosen so far is in move/komolos.yaml") {
+			t.Errorf("input %q: migrated %v, err %v\n%s", input, f.migrated, err, out)
+		}
+	}
+	// Only one context: nowhere to move to, and nothing saved.
+	c := kubeChoice()
+	c.Report.Sessions = c.Report.Sessions[:2]
+	f := &fakes{}
+	out, _ := run(t, f, c, "shop\n1\n")
+	if len(f.migrated)+len(f.stages) != 0 || !strings.Contains(out, "only Kubernetes context") {
+		t.Errorf("single context: %v %v\n%s", f.migrated, f.stages, out)
+	}
+}
+
+func TestInitCloudAccountIsNotPickable(t *testing.T) {
+	f := &fakes{}
+	c := &sessions.Choice{Kind: "session", Session: sessions.Session{Provider: sessions.Azure, Name: "Contoso"}}
+	out, err := run(t, f, c, "")
+	if err != nil || len(f.stages) != 0 || !strings.Contains(out, "Azure accounts can't be picked in this version yet. Nothing was saved.") {
+		t.Errorf("err %v saves %v\n%s", err, f.stages, out)
+	}
+}
+
+func TestInitServersEverythingToVMs(t *testing.T) {
+	hosts := filepath.Join(t.TempDir(), "hosts.txt")
+	if err := os.WriteFile(hosts, []byte("web1\nroot@db1:2222\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakes{files: map[string]bool{hosts: true}}
+	out, err := run(t, f, &sessions.Choice{Kind: "server"}, hosts+"\n1\n1\nvm1 vm2\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.collected) != 1 || strings.Join(f.collected[0], " ") != "--targets "+hosts+" -o move/inventory-ssh.json" {
+		t.Errorf("collect args %v", f.collected)
+	}
+	if strings.Join(f.stages, ",") != "choose-source,scope,destination,plan" {
+		t.Errorf("saves %v", f.stages)
+	}
+	for _, s := range []string{`- "web1"`, `- "root@db1:2222"`, `kind: "estate"`, `kind: "vm"`, `host: "vm1 vm2"`, "node agent", "not in this build yet"} {
+		if !strings.Contains(f.yaml, s) {
+			t.Errorf("komolos.yaml lacks %s:\n%s", s, f.yaml)
+		}
+	}
+	if !strings.Contains(out, "Nothing was changed on any server") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+func TestInitServersOneHostToNamespace(t *testing.T) {
+	f := &fakes{}
+	_, err := run(t, f, &sessions.Choice{Kind: "server"}, "web1 root@db1:2222\n2\n2\n2\n1\napps\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.collected) != 1 || strings.Join(f.collected[0], " ") != "--host root@db1:2222 -o move/inventory-ssh.json" {
+		t.Errorf("collect args %v", f.collected)
+	}
+	if !strings.Contains(f.yaml, `kind: "host"`) || !strings.Contains(f.yaml, `context: "eks-prod"`) || !strings.Contains(f.yaml, `namespace: "apps"`) {
+		t.Errorf("komolos.yaml:\n%s", f.yaml)
+	}
+	// A database address typed as a server is refused and never echoed.
+	f = &fakes{}
+	out, _ := run(t, f, &sessions.Choice{Kind: "server"}, "postgresql://app:"+secret+"@db1/shop\n")
+	if len(f.stages) != 0 || strings.Contains(out, secret) || !strings.Contains(out, "pick A database") {
+		t.Errorf("database typed as a server: %v\n%s", f.stages, out)
+	}
+	out, _ = run(t, f, &sessions.Choice{Kind: "server"}, "web1 db1:notaport\n")
+	if len(f.stages) != 0 || !strings.Contains(out, "not hosts") {
+		t.Errorf("bad host: %v\n%s", f.stages, out)
+	}
+	// No servers: nothing runs, nothing is saved.
+	f = &fakes{}
+	if out, _ := run(t, f, &sessions.Choice{Kind: "server"}, "\n"); len(f.collected)+len(f.stages) != 0 || !strings.Contains(out, "Nothing was saved") {
+		t.Errorf("no servers: %v\n%s", f.collected, out)
+	}
+}
+
+func pgListening(address string) bool { return strings.HasSuffix(address, ":5432") }
+
+func TestInitDatabaseToDatabase(t *testing.T) {
+	f := &fakes{listening: pgListening, dbReply: map[string]string{"psql": pgOut}}
+	src := "postgresql://app:" + secret + "@db1:5432/shop?sslmode=require"
+	dst := "postgresql://app:" + secret + "@db2.onshore:5432/shop"
+	out, err := run(t, f, &sessions.Choice{Kind: "database"}, src+"\n1\n1\n"+dst+"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(f.stages, ",") != "choose-source,scope,destination,checks,plan" {
+		t.Errorf("saves %v\n%s", f.stages, out)
+	}
+	for _, s := range []string{"PostgreSQL 16.4", "CREATE SUBSCRIPTION", "Nothing was changed on either database", "feat/live-database"} {
+		if !strings.Contains(out, s) {
+			t.Errorf("output lacks %q:\n%s", s, out)
+		}
+	}
+	for _, s := range []string{`database: "postgresql://app@db1:5432/shop"`, `database: "postgresql://app@db2.onshore:5432/shop"`, `kind: "database"`, "checks:", "plan:"} {
+		if !strings.Contains(f.yaml, s) {
+			t.Errorf("komolos.yaml lacks %s:\n%s", s, f.yaml)
+		}
+	}
+	// The password reaches the client only through its environment.
+	if strings.Contains(out, secret) || strings.Contains(f.yaml, secret) {
+		t.Fatal("password printed or saved")
+	}
+	for _, r := range f.runs {
+		if strings.Contains(strings.Join(r.Args, " "), secret) {
+			t.Fatal("password on a command line")
+		}
+	}
+	if len(f.runs) != 2 {
+		t.Errorf("catalog reads %d, want 2", len(f.runs))
+	}
+}
+
+func TestInitDatabaseWholeServerToNamespace(t *testing.T) {
+	f := &fakes{listening: pgListening, dbReply: map[string]string{"psql": pgOut}}
+	out, err := run(t, f, &sessions.Choice{Kind: "database"}, "db1\n2\n2\n2\nshop-db\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Start a new PostgreSQL 16.4 in namespace shop-db on lagos") || !strings.Contains(out, "every database on the server") {
+		t.Errorf("output:\n%s", out)
+	}
+	if !strings.Contains(f.yaml, `kind: "server"`) || !strings.Contains(f.yaml, `- "analytics"`) || !strings.Contains(f.yaml, "Starting the destination database is not in this build yet") {
+		t.Errorf("komolos.yaml:\n%s", f.yaml)
+	}
+}
+
+func TestInitDatabaseOnAServer(t *testing.T) {
+	f := &fakes{listening: pgListening, dbReply: map[string]string{"psql": pgOut}}
+	out, err := run(t, f, &sessions.Choice{Kind: "server"}, "admin@web1\n3\n\n1\n3\n3\nvm9\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.collected) != 0 {
+		t.Errorf("inventory ran for a database move: %v", f.collected)
+	}
+	for _, s := range []string{`kind: "database"`, `- "admin@web1"`, `database: "postgresql://web1:5432/shop"`, `kind: "vm"`, `host: "vm9"`} {
+		if !strings.Contains(f.yaml, s) {
+			t.Errorf("komolos.yaml lacks %s:\n%s\n%s", s, f.yaml, out)
+		}
+	}
+}
+
+func TestInitDatabaseUnreachable(t *testing.T) {
+	f := &fakes{}
+	out, err := run(t, f, &sessions.Choice{Kind: "database"}, "db1:5432\n")
+	if err != nil || len(f.stages) != 0 || !strings.Contains(out, "connection refused") || !strings.Contains(out, "Nothing was saved") {
+		t.Errorf("err %v saves %v\n%s", err, f.stages, out)
+	}
+	if out, _ := run(t, f, &sessions.Choice{Kind: "database"}, "postgresql://[bad\n"); !strings.Contains(out, "Nothing was saved") {
+		t.Errorf("bad address:\n%s", out)
+	}
+}

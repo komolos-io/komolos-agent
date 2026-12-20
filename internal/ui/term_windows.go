@@ -38,3 +38,19 @@ func enableVT(f *os.File) bool {
 	r, _, _ := procSetConsoleMode.Call(f.Fd(), uintptr(mode|enableVirtualTerminalProcessing))
 	return r != 0
 }
+
+var procGetConsoleScreenBufferInfo = kernel32.NewProc("GetConsoleScreenBufferInfo")
+
+// termWidth is the console window's column count, or 0 when unknown.
+func termWidth(f *os.File) int {
+	var info struct {
+		size, cursor             struct{ x, y int16 }
+		attr                     uint16
+		left, top, right, bottom int16
+		max                      struct{ x, y int16 }
+	}
+	if r, _, _ := procGetConsoleScreenBufferInfo.Call(f.Fd(), uintptr(unsafe.Pointer(&info))); r == 0 {
+		return 0
+	}
+	return int(info.right-info.left) + 1
+}

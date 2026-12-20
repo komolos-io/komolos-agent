@@ -1,21 +1,24 @@
 # komolos-agent
 
-A touch-and-go tool for moving to a new environment. Start it with no flags:
+A touch-and-go tool for moving to a new environment. Start a move with:
 
 ```sh
-komolos-agent
+komolos-agent init            # or just: komolos-agent
 ```
 
-It opens **Choose source**, the first stage of every move. It lists the cloud
-and Kubernetes logins already on this machine (aws, az, gcloud, oci, doctl,
-hcloud and kubeconfig) and Linux servers over SSH, says which logins are
-active or expired, and opens the provider's own sign-in for an expired one.
-The source you pick goes straight into the next stage: a Kubernetes context
-goes on to a namespace move, Linux servers go on to an inventory. It stores no
-credentials. See [Choosing a source](#choosing-a-source).
+`init` opens the move's workspace, `komolos.yaml` in this folder (or
+`komolos-agent init ./shop-move` for another), and starts **Choose source**,
+the first stage of every move. It lists the cloud and Kubernetes logins
+already on this machine (aws, az, gcloud, oci, doctl, hcloud and kubeconfig),
+says which are active or expired, and opens the provider's own sign-in for an
+expired one. You can also point it at **Linux servers** over SSH or at **a
+database** by host or connection string. Then it asks how much moves (scope)
+and where to (destination), runs read-only checks and shows the plan, saving
+each stage in `komolos.yaml`. It stores no credentials. See
+[Starting a move](#starting-a-move).
 
-Each stage can also be run directly with a mode flag, for scripts and CI. Each
-runs once and exits:
+Each stage can also be run directly with a mode flag, for scripts and CI
+(`--collect` stays for that). Each runs once and exits:
 
 - **`--collect ssh`**: read-only inventory of Linux servers anywhere. It writes
   one JSON file describing what runs there (OS, packages, services, listening
@@ -43,9 +46,13 @@ promises are in [its own section](#migrating-a-kubernetes-namespace).
   scheduled task, registry key or background process. Delete the binary
   and it is gone; the only thing it leaves is the output file you asked for.
 - **Phones home to no one.** No telemetry, analytics, licence check or
-  auto-update. Its only network traffic is to the SSH hosts or Kubernetes
-  clusters you name, and, only with `--check`, to the cloud providers whose
-  logins Choose source lists, through their own CLIs.
+  auto-update. Its only network traffic is to the SSH hosts, databases or
+  Kubernetes clusters you name, and, only with `--check`, to the cloud
+  providers whose logins Choose source lists, through their own CLIs.
+- **Keeps no secrets.** A password in a database connection string is used for
+  that run only: it goes to `psql` or `mysql` through their environment, never
+  on a command line, and never into `komolos.yaml`, the screen or an error
+  message. Tests check this.
 - **`--collect` changes nothing.** It can only run the fixed keywords of a
   130-line shell script you install yourself and can read.
 - **`--collect` reads no data.** No file contents, command lines, environment variables,
@@ -93,36 +100,95 @@ Files fetched with curl do not get macOS's quarantine flag, so Gatekeeper does
 not block them and no paid Apple signing is needed. Test this on a real Mac
 before you promise it to customers.
 
-## Choosing a source
+## Starting a move
 
 ```sh
-komolos-agent              # Choose source, then the next stage
+komolos-agent init [DIR]   # workspace in DIR/komolos.yaml (default: this folder)
+komolos-agent              # the same as init in this folder
 komolos-agent --check      # also confirm each session with its provider first
-komolos-agent --json       # the same sources as JSON, for scripts; asks nothing
+komolos-agent --json       # the sources as JSON, for scripts; asks nothing, writes nothing
 ```
 
-The screen lists signed-in accounts first, then providers you are not signed in
-to, then on-premises and bare metal (Linux servers over SSH). Pick one by
-number. Picking an expired session, or a provider you are not signed in to,
-runs that provider's own sign-in (`aws sso login`, `az login`,
-`gcloud auth login`, `oci session authenticate`, `doctl auth init`) with your
-terminal handed over, then reads the logins again. Off a terminal, or with
-`--no-input`, the screen is printed once and nothing else runs.
+On a terminal it opens with the komolos logo and a small animation (packets
+travelling from a cloud to an onshore rack) while it reads the logins. In a
+narrow window it shows the logo without the scene; with `CI` set it does not
+animate; off a terminal, in a pipe or with `--json` it prints none of it.
+`NO_COLOR` turns colour off and `KOMOLOS_NO_BANNER=1` hides the logo.
 
-What you pick decides the next stage:
+**Choose source** lists signed-in accounts first, then providers you are not
+signed in to, then on-premises and bare metal. Pick by number:
 
-- **A Kubernetes context** is the source cluster. You pick the destination from
-  your other contexts and name the namespace, and it goes on to the
-  [namespace move](#migrating-a-kubernetes-namespace): it reads both clusters,
-  shows the plan and writes nothing until you type `yes`. Answer anything else
-  and it prints the `--migrate k8s` command to apply the same plan later.
-- **Linux servers** asks for a hosts file or a list of hosts and runs the
-  read-only [SSH inventory](#ssh-mode-linux-servers-anywhere).
-- **A cloud account** (AWS, Azure, Google Cloud, Oracle, DigitalOcean,
-  Hetzner) is noted, and the run ends there for now: Build the move, the
-  stage that would use it, is not in this build yet.
+- **A Kubernetes context** is the source cluster.
+- **Servers** are Linux servers over SSH, read-only.
+- **A database** is a database server you point at, read-only.
+- **Cloud accounts** (AWS, Azure, Google Cloud, Oracle, DigitalOcean, Hetzner)
+  are listed so you can see what this machine reaches, but are not numbered:
+  picking one comes with Build the move, in a later version.
 
-The mode flags below run one stage directly with no screen, for scripts and CI.
+Picking an expired Kubernetes context runs the provider's own sign-in
+(`aws sso login`, `az login`, `gcloud auth login`, ...) with your terminal
+handed over, then reads the logins again. Off a terminal, or with
+`--no-input`, the screen is printed once and nothing else runs or is saved.
+
+`komolos.yaml` is written once you pick a source and saved again after each
+stage: source, scope, destination, checks, plan. It holds names, addresses,
+answers, check results and the plan, never a password, token or key. If the
+folder already holds a move, `init` asks before replacing it.
+
+What happens next depends on the source:
+
+| Source | Scope | Destination | Then |
+| --- | --- | --- | --- |
+| Kubernetes context | one namespace | another context | the [namespace move](#migrating-a-kubernetes-namespace): plan first, nothing written until you type `yes`; anything else prints the `--migrate k8s` command for later |
+| Servers | everything, one server, or one database on a server | servers (VMs) or a Kubernetes namespace | the read-only [SSH inventory](#ssh-mode-linux-servers-anywhere) into `inventory-ssh.json` next to `komolos.yaml`, then the plan. Build the move and the node agents are not in this build yet |
+| A database | one database or the whole server | another database, a Kubernetes namespace or a server (VM) | read-only checks on both ends, then the plan. Running it is not in this build yet |
+
+Nothing in this build moves data for servers or databases, and nothing ever
+writes to a source.
+
+### Pointing at a database
+
+```text
+Where is the database?  db1.internal:5432
+                        postgresql://app@db1.internal:5432/shop?sslmode=require
+                        mysql://app@10.0.0.7/shop
+                        host=db1 port=5432 dbname=shop user=app
+```
+
+1. **What it is.** Without signing in, it asks the port what answers: a
+   PostgreSQL SSL request, or the greeting MySQL and MariaDB send with their
+   version. With no port it tries the usual ones. SQL Server, Oracle and
+   MongoDB are recognised by port only.
+2. **What it holds.** With `psql`, `mysql` or `mariadb` installed, it runs one
+   read-only query (PostgreSQL: `default_transaction_read_only=on`; MySQL:
+   `set session transaction read only`): version, size, databases, tables
+   without a primary key, and replication readiness (PostgreSQL: `wal_level`,
+   replication slots and senders, whether the user can replicate; MySQL:
+   binary log, `binlog_format`, GTID, `server_id`). Without the client, or
+   for other engines, only step 1 is known and the checks say so.
+3. **Checks** on both ends: reachable, ready to stream changes, primary keys,
+   same engine, destination version not older, destination empty. Each
+   failing check names its fix; a fix on the source is marked as a change you
+   make there.
+4. **The plan.** The destination copies straight from the source with the
+   engine's own replication (PostgreSQL: a publication on the source and a
+   subscription on the destination; MySQL: clone, then replication), so no
+   data passes through the machine running komolos-agent. Cutover waits for
+   your `yes`, and the source stays as the fallback. Whether the destination
+   can reach the source is checked from the destination when the copy starts;
+   where they can't reach each other, a node agent next to the destination
+   relays it, never this machine.
+
+A password typed into the prompt shows on screen as you type it, like any
+pasted text. To keep it off the screen, leave it out of the address and set
+`PGPASSWORD` or `MYSQL_PWD`, or use `~/.pgpass` or `~/.my.cnf`; the client
+reads those itself.
+
+Running the plan is not in this build. A live PostgreSQL copy exists for
+Kubernetes on the `feat/live-database` branch and moves here when that is
+merged. MySQL, MariaDB and Oracle live sync are outside v0.4.
+
+### How it reads logins
 
 It borrows the sessions already on the machine and stores nothing:
 

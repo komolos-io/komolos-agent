@@ -15,8 +15,8 @@ import (
 
 // Choice is what the engineer picked on the Choose source screen.
 type Choice struct {
-	// Kind is "session" (a signed-in account or context) or "ssh" (Linux
-	// servers over SSH).
+	// Kind is "session" (a Kubernetes context), "server" (servers over SSH)
+	// or "database" (a database the engineer points at).
 	Kind    string
 	Session Session
 	// Report is what the screen showed when the choice was made, so the
@@ -25,9 +25,11 @@ type Choice struct {
 }
 
 // Screen is the Choose source stage in the terminal: signed-in accounts
-// first, then providers not signed in, then on-premises and bare metal.
-// Picking an expired session or a provider not signed in runs that
-// provider's own sign-in, then reads the logins again.
+// first, then providers not signed in, then on-premises and bare metal
+// (servers and databases the engineer points at). Kubernetes contexts can be
+// picked; cloud accounts are listed but not pickable until Build the move
+// exists. Picking an expired context runs its provider's own sign-in, then
+// reads the logins again.
 type Screen struct {
 	UI *ui.UI
 	// In is read a line at a time. Pass a *bufio.Reader to share it with
@@ -40,8 +42,10 @@ type Screen struct {
 	Interactive bool
 	// CheckFirst runs Check before the first draw.
 	CheckFirst bool
-	Parallel   int
-	Timeout    time.Duration
+	// Initial, when set, is shown first instead of a fresh read.
+	Initial  *Report
+	Parallel int
+	Timeout  time.Duration
 	// SignIn hands the terminal to a provider's CLI and waits for it.
 	SignIn func(ctx context.Context, argv []string) error
 
@@ -49,15 +53,17 @@ type Screen struct {
 }
 
 type entry struct {
-	kind     string // session, provider, ssh
-	session  Session
-	provider ProviderState
+	kind    string // session, server, database
+	session Session
 }
 
 // Run draws the screen and, when interactive, returns the engineer's choice
 // (nil if they quit).
 func (sc *Screen) Run(ctx context.Context) (*Choice, error) {
-	r := sc.read(ctx, sc.CheckFirst)
+	r := sc.Initial
+	if r == nil {
+		r = sc.read(ctx, sc.CheckFirst)
+	}
 	in, ok := sc.In.(*bufio.Reader)
 	if !ok {
 		in = bufio.NewReader(sc.In)
@@ -91,31 +97,27 @@ func (sc *Screen) Run(ctx context.Context) (*Choice, error) {
 		}
 		e := entries[n-1]
 		switch {
-		case e.kind == "ssh":
-			return sc.chosen(&Choice{Kind: "ssh", Report: r}), nil
-		case e.kind == "session" && e.session.Status.Usable():
+		case e.kind != "session":
+			return sc.chosen(&Choice{Kind: e.kind, Report: r}), nil
+		case e.session.Status.Usable():
 			return sc.chosen(&Choice{Kind: "session", Session: e.session, Report: r}), nil
-		case e.kind == "session" && e.session.Status == Unreachable:
-			sc.UI.Note(ui.Warn, "The check could not reach "+Info(e.session.Provider).Name+". Check your network or VPN, then press c.")
+		case e.session.Status == Unreachable:
+			sc.UI.Note(ui.Warn, "The check could not reach "+e.session.Name+". Check your network or VPN, then press c.")
 			continue
 		}
-		argv, name := e.session.SignIn, Info(e.session.Provider).Name
-		if e.kind == "provider" {
-			argv, name = e.provider.SignIn, e.provider.Name
-			if !e.provider.CLIInstalled {
-				sc.UI.Note(ui.Warn, "Install the "+e.provider.CLI+" CLI first, then press r.")
-				continue
-			}
-		}
-		if len(argv) == 0 {
-			sc.UI.Note(ui.Warn, "Sign in to "+name+" with its own CLI, then press r to read again.")
+		if len(e.session.SignIn) == 0 {
+			sc.UI.Note(ui.Warn, "Sign in to "+e.session.Name+" with its own CLI, then press r to read again.")
 			continue
 		}
-		if sc.signIn(ctx, in, argv) {
+		if sc.signIn(ctx, in, e.session.SignIn) {
 			r = sc.read(ctx, r.Checked)
 		}
 	}
 }
+
+// Pickable reports whether a session can be picked as a source in this
+// build: Kubernetes contexts can, cloud accounts not yet.
+func Pickable(s Session) bool { return s.Provider == Kubernetes }
 
 // read detects sessions and, when asked, checks them.
 func (sc *Screen) read(ctx context.Context, check bool) *Report {
@@ -199,12 +201,37 @@ func (sc *Screen) draw(r *Report) []entry {
 	if len(r.Sessions) == 0 {
 		u.Text("No cloud or Kubernetes logins found on this machine.")
 	}
-	for _, s := range r.Sessions {
-		mark, value := describe(s, r.CollectedAt)
-		add(entry{kind: "session", session: s}, mark, padRunes(Info(s.Provider).Name, provW+2)+s.Name, value)
-		if s.Detail != "" && !s.Status.Usable() {
-			u.Detail(width, s.Detail)
+	// Contexts that can be picked come first, then the cloud accounts,
+	// listed without a number.
+	var clouds int
+	for _, pickable := range []bool{true, false} {
+		for _, s := range r.Sessions {
+			if Pickable(s) != pickable {
+				continue
+			}
+			mark, value := describe(s, r.CollectedAt)
+			label := padRunes(Info(s.Provider).Name, provW+2) + s.Name
+			if pickable {
+				add(entry{kind: "session", session: s}, mark, label, value)
+			} else {
+				clouds++
+				u.Choice("", mark, label, width, value)
+			}
+			if !s.Status.Usable() {
+				detail := s.Detail
+				if !pickable && len(s.SignIn) > 0 {
+					detail = joinDetail(detail, "sign in with "+strings.Join(s.SignIn, " "))
+				}
+				if detail != "" {
+					u.Detail(width, detail)
+				}
+			}
 		}
+	}
+	if clouds > 0 {
+		u.Blank()
+		u.Text("Cloud accounts are listed so you can see what this machine reaches.")
+		u.Text("Picking one comes with Build the move, in a later version.")
 	}
 
 	var missing []ProviderState
@@ -220,12 +247,13 @@ func (sc *Screen) draw(r *Report) []entry {
 			if !p.CLIInstalled {
 				value = p.CLI + " CLI not installed"
 			}
-			add(entry{kind: "provider", provider: p}, ui.Item, p.Name, value)
+			u.Choice("", ui.Item, p.Name, width, value)
 		}
 	}
 
 	u.Section("On-premises and bare metal")
-	add(entry{kind: "ssh"}, ui.Item, "Linux servers", "over SSH, read-only")
+	add(entry{kind: "server"}, ui.Item, "Servers", "Linux servers over SSH, read-only")
+	add(entry{kind: "database"}, ui.Item, "A database", "host or connection string, read-only")
 
 	if len(r.Gaps) > 0 {
 		u.Blank()
@@ -238,7 +266,7 @@ func (sc *Screen) draw(r *Report) []entry {
 	case r.Checked:
 		u.Text("Each session was checked with a read-only call through its provider's CLI.")
 	case sc.Interactive:
-		u.Text("Nothing was sent anywhere. Press c to confirm each session with its provider.")
+		u.Text("Nothing was sent anywhere. Press c to confirm each login with its provider.")
 	default:
 		u.Text("Nothing was sent anywhere. Add --check to confirm each session with its provider.")
 	}
@@ -250,9 +278,12 @@ func (sc *Screen) draw(r *Report) []entry {
 func (sc *Screen) chosen(c *Choice) *Choice {
 	u := sc.UI
 	u.Section("Chosen")
-	if c.Kind == "ssh" {
-		u.Row(ui.OK, "Linux servers", "over SSH")
-	} else {
+	switch c.Kind {
+	case "server":
+		u.Row(ui.OK, "Servers", "over SSH")
+	case "database":
+		u.Row(ui.OK, "A database", "you point at")
+	default:
 		s := c.Session
 		u.Row(ui.OK, label(s), firstNonEmpty(s.Account, s.Identity))
 	}

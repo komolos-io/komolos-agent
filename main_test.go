@@ -18,10 +18,12 @@ func TestSplitMode(t *testing.T) {
 		{[]string{"--plan", "k8s", "-n", "shop"}, "plan", "k8s", 2},
 		{[]string{"--migrate=k8s"}, "migrate", "k8s", 0},
 		{[]string{"--print-wrapper"}, "print-wrapper", "", 0},
-		{nil, "start", "", 0},
-		{[]string{"--check"}, "start", "", 1},
-		{[]string{"--json", "--check"}, "start", "", 2},
-		{[]string{"--kubeconfig=k.yaml"}, "start", "", 1},
+		{nil, "init", "", 0},
+		{[]string{"--check"}, "init", "", 1},
+		{[]string{"--json", "--check"}, "init", "", 2},
+		{[]string{"--kubeconfig=k.yaml"}, "init", "", 1},
+		{[]string{"init"}, "init", "", 0},
+		{[]string{"init", "./move", "--check"}, "init", "", 2},
 		{[]string{"--version"}, "version", "", 0},
 	}
 	for _, c := range ok {
@@ -40,6 +42,7 @@ func TestSplitMode(t *testing.T) {
 		{"--upload", "-f", "x.json"},
 		{"--version=x"},
 		{"--sessions"},
+		{"--init"},
 	}
 	for _, args := range bad {
 		if _, _, _, err := splitMode(args); err == nil {

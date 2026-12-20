@@ -642,12 +642,19 @@ func TestScreenNonInteractive(t *testing.T) {
 	s := strings.Join(strings.Fields(out.String()), " ")
 	for _, want := range []string{
 		"Choose source", "── Signed in ──", "── On-premises and bare metal ──",
-		"1 ✓ AWS default 111122223333 · SSO · default · active, expires in 6h",
-		"! AWS staging 444455556666 · SSO · sign in again not signed in to SSO on this machine",
+		// Kubernetes contexts are numbered and come first.
+		"1 · Kubernetes kind-dev",
+		"3 ! Kubernetes eks-prod prod · exec plugin (AWS) · sign in again signs in through AWS staging",
+		"5 ! Kubernetes orphan",
+		// Cloud accounts follow, listed without a number.
+		"user gone is missing from kubeconfig ✓ AWS default",
+		"✓ AWS default 111122223333 · SSO · default · active, expires in 6h",
+		"! AWS staging 444455556666 · SSO · sign in again not signed in to SSO on this machine (https://legacy.awsapps.com/start); sign in with aws sso login --profile staging",
 		"! AWS temp temporary keys · expired 1h ago, sign in again",
 		"· Azure Contoso Prod sub-1 · user · default · not checked",
 		"· Google Cloud ci@komolos-prod.iam.gserviceaccount.com service account · not checked",
-		"Linux servers over SSH", "Add --check",
+		"Cloud accounts are listed so you can see what this machine reaches.",
+		"6 · Servers Linux servers over SSH, read-only", "7 · A database host or connection string, read-only", "Add --check",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in:\n%s", want, s)
@@ -658,23 +665,42 @@ func TestScreenNonInteractive(t *testing.T) {
 	}
 }
 
+// screenEntries draws once and returns each entry's number by name.
+func screenEntries(sc *Screen, r *Report) map[string]int {
+	n := map[string]int{}
+	for i, e := range sc.draw(r) {
+		name := e.kind
+		if e.kind == "session" {
+			name = e.session.Name
+		}
+		n[name] = i + 1
+	}
+	return n
+}
+
 func TestScreenPickAndSignIn(t *testing.T) {
 	f := newFake(t)
 	f.write(".aws/config", "[profile staging]\nsso_start_url = https://legacy.awsapps.com/start\nsso_account_id = 444455556666\n")
-	f.noCLI["az"] = true
+	f.write(".kube/config", "apiVersion: v1\n")
+	f.reply["kubectl config view -o json"] = ok(kubeJSON)
 	var ran [][]string
 	var out bytes.Buffer
-	sc := &Screen{
-		UI: ui.Plain(&out), Env: f.env(), Version: "test", Interactive: true,
-		// 9: out of range. 1: expired AWS staging, yes to sign in. Then 1
-		// again, now active. Entry 2 (Azure, az missing) is never run.
-		In: strings.NewReader("9\n2\n1\nyes\n1\n"),
+	sc := &Screen{UI: ui.Plain(&out), Env: f.env(), Version: "test", Interactive: true,
 		SignIn: func(_ context.Context, argv []string) error {
 			ran = append(ran, argv)
 			f.write(ssoCachePath("https://legacy.awsapps.com/start"), `{"expiresAt":"2026-12-20T17:00:00Z"}`)
 			return nil
 		},
 	}
+	n := screenEntries(sc, Detect(context.Background(), f.env()))
+	if n["staging"] != 0 {
+		t.Fatal("a cloud account must not be pickable")
+	}
+	out.Reset()
+	sc.drawn = false
+	// 9: out of range. orphan: no sign-in known. eks-prod: expired through
+	// AWS staging, yes to sign in, then picked once it reads as usable.
+	sc.In = strings.NewReader(fmt.Sprintf("99\n%d\n%d\nyes\n%d\n", n["orphan"], n["eks-prod"], n["eks-prod"]))
 	c, err := sc.Run(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -682,11 +708,11 @@ func TestScreenPickAndSignIn(t *testing.T) {
 	if len(ran) != 1 || strings.Join(ran[0], " ") != "aws sso login --profile staging" {
 		t.Fatalf("sign-in ran %v", ran)
 	}
-	if c == nil || c.Kind != "session" || c.Session.Name != "staging" || c.Session.Status != Active {
+	if c == nil || c.Kind != "session" || c.Session.Name != "eks-prod" || !c.Session.Status.Usable() || c.Report == nil {
 		t.Fatalf("choice: %+v", c)
 	}
 	s := out.String()
-	for _, want := range []string{"Type a number from 1 to", "Install the az CLI first", "Run it now?", "Signed in. Reading logins again.", "── Chosen ──"} {
+	for _, want := range []string{"Type a number from 1 to", "Sign in to orphan with its own CLI", "Run it now?", "Signed in. Reading logins again.", "── Chosen ──"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}
@@ -701,43 +727,44 @@ func TestScreenDeclineSignInAndPickKube(t *testing.T) {
 	var out bytes.Buffer
 	sc := &Screen{UI: ui.Plain(&out), Env: f.env(), Version: "test", Interactive: true,
 		SignIn: func(context.Context, []string) error { t.Fatal("sign-in ran after no"); return nil }}
-	entries := sc.draw(Detect(context.Background(), f.env()))
-	var staging, kind int
-	for i, e := range entries {
-		if e.session.Name == "staging" {
-			staging = i + 1
-		}
-		if e.session.Name == "kind-dev" {
-			kind = i + 1
-		}
-	}
+	r := Detect(context.Background(), f.env())
+	n := screenEntries(sc, r)
 	out.Reset()
-	sc.In = strings.NewReader(fmt.Sprintf("%d\nno\n%d\n", staging, kind))
+	sc.Initial = r
+	sc.In = strings.NewReader(fmt.Sprintf("%d\nno\n%d\n", n["eks-prod"], n["kind-dev"]))
 	c, err := sc.Run(context.Background())
 	if err != nil || c == nil || c.Session.Name != "kind-dev" {
 		t.Fatalf("choice %+v, %v", c, err)
 	}
-	if !strings.Contains(out.String(), "Not run.") || c.Report == nil || len(c.Report.Sessions) == 0 {
+	if !strings.Contains(out.String(), "Not run.") || c.Report != r {
 		t.Errorf("choice %+v, output:\n%s", c, out.String())
 	}
 }
 
-func TestScreenPickSSHAndQuit(t *testing.T) {
+func TestScreenPickServersOrDatabase(t *testing.T) {
 	f := newFake(t)
 	var out bytes.Buffer
 	sc := &Screen{UI: ui.Plain(&out), Env: f.env(), Interactive: true, In: strings.NewReader("q\n")}
 	if c, _ := sc.Run(context.Background()); c != nil {
 		t.Errorf("q should quit, got %+v", c)
 	}
-	// Empty machine: providers 1-6 not signed in, then Linux servers is 7.
-	// A shared bufio.Reader is used as is, so the next stage reads on from it.
-	in := bufio.NewReader(strings.NewReader("7\nhosts.txt\n"))
+	if !strings.Contains(out.String(), "── Not signed in ──") {
+		t.Error("an empty machine lists the providers not signed in")
+	}
+	// Empty machine: the providers not signed in have no numbers, so
+	// Servers is 1 and A database is 2. A shared bufio.Reader is used as is,
+	// so the next stage reads on from it.
+	in := bufio.NewReader(strings.NewReader("1\nhosts.txt\n"))
 	sc = &Screen{UI: ui.Plain(&out), Env: f.env(), Interactive: true, In: in}
-	if c, _ := sc.Run(context.Background()); c == nil || c.Kind != "ssh" {
-		t.Errorf("want ssh, got %+v", c)
+	if c, _ := sc.Run(context.Background()); c == nil || c.Kind != "server" {
+		t.Errorf("want server, got %+v", c)
 	}
 	if rest, _ := in.ReadString('\n'); rest != "hosts.txt\n" {
 		t.Errorf("the screen read past its own answer: left %q", rest)
+	}
+	sc = &Screen{UI: ui.Plain(&out), Env: f.env(), Interactive: true, In: strings.NewReader("2\n")}
+	if c, _ := sc.Run(context.Background()); c == nil || c.Kind != "database" {
+		t.Errorf("want database, got %+v", c)
 	}
 }
 
