@@ -290,10 +290,12 @@ const databaseFixture = `{
 
 // A volume mounted by a running database is never tar-copied by default: the
 // copy would be torn and the file-count check would still say "match".
+// MySQL has no live copy in v0.4, so its claim is created empty and reported.
 func TestDatabaseVolumesAreNotFileCopied(t *testing.T) {
 	cfg, root := newFakeConfig(t)
 	fx := filepath.Join(root, "fixture.json")
-	os.WriteFile(fx, []byte(databaseFixture), 0o600)
+	mysql := strings.NewReplacer("postgres:16", "mysql:8.4", `"name":"postgres"`, `"name":"mysql"`, "/var/lib/postgresql/data", "/var/lib/mysql").Replace(databaseFixture)
+	os.WriteFile(fx, []byte(mysql), 0o600)
 	t.Setenv("FAKE_FIXTURE", fx)
 
 	p, err := Build(context.Background(), cfg)
@@ -305,11 +307,14 @@ func TestDatabaseVolumesAreNotFileCopied(t *testing.T) {
 		byName[v.PVC] = v
 	}
 	db := byName["pgdata"]
-	if db.Database != "postgresql" || db.SourcePod != "" || !strings.Contains(db.Error, "--copy-database-volumes") {
+	if db.Database != "mysql" || db.SourcePod != "" || !strings.Contains(db.Error, "--copy-database-volumes") {
 		t.Errorf("database volume should be refused: %+v", db)
 	}
 	if up := byName["uploads"]; up.SourcePod != "web-1" || up.Error != "" || up.Database != "" {
 		t.Errorf("ordinary volume should still be copied: %+v", up)
+	}
+	if len(p.Databases) != 0 || len(p.Report.SourceChanges) != 0 {
+		t.Errorf("no live copy for MySQL: %+v %+v", p.Databases, p.Report.SourceChanges)
 	}
 
 	// The operator stopped the database and says so: it is copied.
@@ -319,8 +324,115 @@ func TestDatabaseVolumesAreNotFileCopied(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, v := range p.Volumes {
+		if v.PVC == "pgdata" && (v.SourcePod != "db-0" || v.Container != "mysql" || v.Error != "" || v.Database != "mysql") {
+			t.Errorf("with --copy-database-volumes: %+v", v)
+		}
+	}
+}
+
+// A running PostgreSQL goes to the live copy, never to a file copy. When the
+// live copy cannot run (here: no password for the destination to replicate
+// with), the plan stops before anything is written, with the reason.
+// --copy-database-volumes (database stopped) still file-copies it.
+func TestPostgresVolumeGoesToLiveCopy(t *testing.T) {
+	cfg, root := newFakeConfig(t)
+	fx := filepath.Join(root, "fixture.json")
+	os.WriteFile(fx, []byte(databaseFixture), 0o600)
+	t.Setenv("FAKE_FIXTURE", fx)
+
+	if _, err := Build(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "POSTGRES_PASSWORD") {
+		t.Fatalf("want the live-copy blocker, got %v", err)
+	}
+	cfg.CopyDatabaseVolumes = true
+	p, err := Build(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range p.Volumes {
 		if v.PVC == "pgdata" && (v.SourcePod != "db-0" || v.Container != "postgres" || v.Error != "" || v.Database != "postgresql") {
 			t.Errorf("with --copy-database-volumes: %+v", v)
 		}
+	}
+	if len(p.Databases) != 0 {
+		t.Errorf("stopped database planned for live copy: %+v", p.Databases)
+	}
+}
+
+// Every change the live copy makes on the source is listed before yes.
+func TestSourceChangesListed(t *testing.T) {
+	writers := []Object{{"kind": "Deployment", "metadata": Object{"name": "web"}}}
+	c := &Config{}
+	got := c.sourceChanges([]Database{{Workload: "StatefulSet/postgres"}}, writers)
+	var whats []string
+	for _, sc := range got {
+		if sc.Why == "" || sc.Undo == "" {
+			t.Errorf("change without why or undo: %+v", sc)
+		}
+		whats = append(whats, sc.What)
+	}
+	all := strings.Join(whats, "|")
+	for _, want := range []string{"Publication komolos_pub", "Replication slot komolos_sub", "(NodePort)", "Scale Deployment/web to 0"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("missing %q in %v", want, whats)
+		}
+	}
+	c.DBEndpoint = "10.0.0.5:5432"
+	for _, sc := range c.sourceChanges([]Database{{Workload: "StatefulSet/postgres"}}, nil) {
+		if strings.Contains(sc.What, "NodePort") || strings.HasPrefix(sc.What, "Scale") {
+			t.Errorf("not expected with --db-endpoint and no writers: %+v", sc)
+		}
+	}
+	if c.sourceChanges(nil, writers) != nil {
+		t.Error("no database: the source is not changed")
+	}
+}
+
+func TestSourceGuardDatabase(t *testing.T) {
+	db := &Database{User: "postgres", Name: "shop", srcNS: "shop"}
+	ok := append(db.psqlArgs("postgres-0", "postgres", "shop"), "-c", readOnlySet, "-c", sqlUserBytes)
+	if err := sourceGuard(ok); err != nil {
+		t.Fatalf("read-only query refused: %v", err)
+	}
+	bad := [][]string{
+		append(db.psqlArgs("postgres-0", "postgres", "shop"), "-c", "DROP TABLE orders"),
+		append(db.psqlArgs("postgres-0", "postgres", "shop"), "-c", readOnlySet, "-c", "SELECT 1; DROP TABLE orders"),
+		append(db.psqlArgs("postgres-0", "postgres", "shop"), "-c", "SELECT 1", "-c", readOnlySet, "-c", "SELECT 1"),
+		{"exec", "postgres-0", "-n", "shop", "--", "pg_dump", "-U", "postgres", "-d", "shop"},
+		{"exec", "postgres-0", "-n", "shop", "--", "pg_dump", "--schema-only", "-f", "/tmp/x"},
+		{"scale", "deployment/web", "--replicas=0"},
+		{"apply", "-f", "-"},
+	}
+	for _, b := range bad {
+		if sourceGuard(b) == nil {
+			t.Errorf("allowed on source: %v", b)
+		}
+	}
+	if err := sourceGuard([]string{"exec", "postgres-0", "-n", "shop", "-c", "postgres", "--", "pg_dump", "-U", "postgres", "-d", "shop", "--schema-only", "--no-owner"}); err != nil {
+		t.Errorf("schema dump refused: %v", err)
+	}
+}
+
+func TestIsPostgresImage(t *testing.T) {
+	for img, want := range map[string]bool{
+		"postgres:16-alpine": true, "docker.io/library/postgres:16": true, "bitnami/postgresql:16": true,
+		"postgis/postgis:16-3.4": true, "prometheuscommunity/postgres-exporter:v0.15": false, "nginx:alpine": false,
+	} {
+		if isPostgresImage(img) != want {
+			t.Errorf("%s: want %v", img, want)
+		}
+	}
+}
+
+func TestHoldWorkloads(t *testing.T) {
+	objs := []Object{
+		{"kind": "StatefulSet", "metadata": Object{"name": "postgres"}, "spec": Object{"replicas": float64(1)}},
+		{"kind": "Deployment", "metadata": Object{"name": "web"}, "spec": Object{"replicas": float64(3)}},
+	}
+	holdWorkloads(objs, []Database{{Workload: "StatefulSet/postgres"}})
+	if replicasOf(objs[0]) != 1 {
+		t.Error("database workload must keep its replicas")
+	}
+	if replicasOf(objs[1]) != 0 || origReplicas(objs[1]) != 3 {
+		t.Errorf("web: replicas %d, original %d", replicasOf(objs[1]), origReplicas(objs[1]))
 	}
 }

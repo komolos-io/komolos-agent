@@ -35,6 +35,12 @@ type Config struct {
 	UI                  *ui.UI // progress output; nil means silent
 	PodReadyLimit       time.Duration
 	PollInterval        time.Duration // readiness polling; default 2s
+	// DBEndpoint is host:port where the destination reaches the source
+	// database. Empty: a temporary NodePort Service on the source is used.
+	DBEndpoint string
+	// ConfirmCutover asks before writes are paused. Nil means cut over
+	// without asking (--yes).
+	ConfirmCutover func(*Database) bool
 }
 
 // VolumeCopy describes one persistent volume's data move.
@@ -74,9 +80,13 @@ type Report struct {
 	Skipped       []Skipped    `json:"skipped"`
 	Warnings      []Warning    `json:"warnings"`
 	Volumes       []VolumeCopy `json:"volumes"`
-	Rollouts      []Rollout    `json:"rollouts"`
-	Result        string       `json:"result"` // "success", "completed-with-issues", "failed"
-	Error         string       `json:"error,omitempty"`
+	Databases     []Database   `json:"databases,omitempty"`
+	// SourceChanges lists every change the run makes on the source, shown in
+	// the plan before the engineer types yes.
+	SourceChanges []SourceChange `json:"source_changes,omitempty"`
+	Rollouts      []Rollout      `json:"rollouts"`
+	Result        string         `json:"result"` // "success", "completed-with-issues", "failed"
+	Error         string         `json:"error,omitempty"`
 }
 
 // Plan is what a migration would do. Building it only reads.
@@ -84,6 +94,7 @@ type Plan struct {
 	Manifests []Object
 	Namespace Object
 	Volumes   []VolumeCopy // planned copies (source pod chosen)
+	Databases []Database   // live database copies, instead of volume copies
 	Report    Report
 }
 
@@ -168,6 +179,41 @@ func Build(ctx context.Context, c *Config) (*Plan, error) {
 		}
 		p.Volumes = vols
 		p.Report.Warnings = append(p.Report.Warnings, w...)
+
+		// A running database's files cannot be copied safely: replicate it.
+		// --copy-database-volumes says the databases are stopped and their
+		// files are to be copied as they are, so no live copy is planned.
+		var dbs []Database
+		if !c.CopyDatabaseVolumes {
+			out, err := c.Source.Output(ctx, "get", "pods", "-n", o.Namespace, "-o", "json")
+			if err != nil {
+				return nil, fmt.Errorf("list source pods: %w", err)
+			}
+			var pods struct{ Items []Object }
+			_ = json.Unmarshal(out, &pods)
+			if dbs, err = detectDatabases(ctx, c.Source, o.Namespace, pods.Items); err != nil {
+				return nil, err
+			}
+		}
+		for i := range dbs {
+			w, err := dbs[i].check(ctx, c.Source)
+			if err != nil {
+				return nil, err
+			}
+			p.Report.Warnings = append(p.Report.Warnings, w...)
+			kept := p.Volumes[:0]
+			for _, v := range p.Volumes {
+				if v.PVC != dbs[i].PVC {
+					kept = append(kept, v)
+				}
+			}
+			p.Volumes = kept
+		}
+		p.Databases = dbs
+		if len(dbs) > 0 {
+			holdWorkloads(p.Manifests, dbs)
+		}
+		p.Report.SourceChanges = c.sourceChanges(dbs, p.writers())
 	}
 
 	// A destination namespace that already enforces "restricted" pod security
@@ -438,6 +484,16 @@ func Run(ctx context.Context, c *Config, p *Plan) (*Report, error) {
 	}
 	l.Done(ui.OK, plural(count(phaseNetwork, phaseWorkloads, phaseEdge), "object"))
 
+	if !c.SkipData && len(p.Databases) > 0 {
+		if err := c.runDatabases(ctx, p); err != nil {
+			r.Databases = p.Databases
+			r.Result, r.Error, r.FinishedAt = "failed", err.Error(), time.Now().UTC()
+			_ = writeReport(c.OutDir, r)
+			return r, err
+		}
+		r.Databases = p.Databases
+	}
+
 	for _, obj := range byPhase[phaseWorkloads] {
 		k, name := kindOf(obj), nameOf(obj)
 		if k == "CronJob" {
@@ -479,6 +535,11 @@ func Run(ctx context.Context, c *Config, p *Plan) (*Report, error) {
 	}
 	for _, ro := range r.Rollouts {
 		if !ro.Ready {
+			r.Result = "completed-with-issues"
+		}
+	}
+	for _, d := range r.Databases {
+		if d.Verified != "match" || !d.CutoverDone {
 			r.Result = "completed-with-issues"
 		}
 	}
@@ -760,6 +821,24 @@ func (p *Plan) Summary(u *ui.UI) {
 	if len(copyNames) > 0 {
 		u.Row(ui.Item, "Copy data", strings.Join(copyNames, ", "))
 	}
+	for _, d := range p.Databases {
+		u.Row(ui.Item, "Live copy", fmt.Sprintf("%s  ·  PostgreSQL  ·  %s", d.Workload, ui.Bytes(d.SourceBytes)))
+		u.Line("", u.Muted("copied while it keeps taking writes, then a short pause to switch over"))
+	}
+	if w := p.writers(); len(w) > 0 {
+		var names []string
+		for _, o := range w {
+			names = append(names, nameOf(o))
+		}
+		u.Row(ui.Item, "At cutover", "stop "+strings.Join(names, ", ")+" on the source, start them on the destination")
+	}
+	if len(r.SourceChanges) > 0 {
+		u.Section("Changes on the source")
+		for _, sc := range r.SourceChanges {
+			u.Row(ui.Item, sc.What, sc.Why)
+			u.Line("", u.Muted("undo: "+sc.Undo))
+		}
+	}
 
 	if len(missing)+len(r.Warnings) > 0 {
 		u.Blank()
@@ -778,6 +857,34 @@ func (p *Plan) Summary(u *ui.UI) {
 		}
 		u.Row(ui.Warn, label, w.Message)
 	}
+}
+
+// holdWorkloads sets every workload except the databases to zero replicas on
+// the destination, remembering the source count, so nothing writes to the
+// destination database before cutover.
+func holdWorkloads(objs []Object, dbs []Database) {
+	isDB := map[string]bool{}
+	for _, d := range dbs {
+		isDB[d.Workload] = true
+	}
+	for _, obj := range objs {
+		k := kindOf(obj)
+		if (k != "Deployment" && k != "StatefulSet") || isDB[k+"/"+nameOf(obj)] {
+			continue
+		}
+		setAnnotation(obj, replicasAnno, strconv.Itoa(replicasOf(obj)))
+		m(obj, "spec")["replicas"] = 0
+	}
+}
+
+func (p *Plan) writers() []Object {
+	var out []Object
+	for _, obj := range p.Manifests {
+		if _, ok := m(obj, "metadata", "annotations")[replicasAnno]; ok {
+			out = append(out, obj)
+		}
+	}
+	return out
 }
 
 func plural(n int, word string) string {

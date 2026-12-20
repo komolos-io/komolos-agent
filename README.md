@@ -407,13 +407,16 @@ all work unchanged, and every command is an ordinary kubectl command.
 
 ### What it promises
 
-- **The source is only read.** Every command sent to the source context passes
-  a guard in the code that allows only `get`, `version`, `auth can-i` and an
-  `exec` of exactly two read commands it builds: `tar cf - -C <mount> .` to
-  stream a volume out, and a file-count check. Anything else is refused before
-  kubectl runs, and a test replays a whole migration to check that only reads
-  reached the source. Nothing on the source is scaled down, deleted or
-  labelled, so rolling back means doing nothing.
+- **The source is only read, unless the plan says otherwise.** Every command
+  sent to the source context passes a guard in the code that allows only
+  `get`, `version`, `auth can-i`, `wait` and an `exec` of the read commands it
+  builds: `tar cf - -C <mount> .` to stream a volume out, a file-count check,
+  `psql` in a read-only session and `pg_dump --schema-only`. Anything else is
+  refused before kubectl runs, and a test replays a whole migration to check
+  that only reads reached the source. A namespace with no running PostgreSQL
+  is never changed on the source, so rolling back means doing nothing. A live
+  PostgreSQL copy makes the source changes listed in the plan under "Changes
+  on the source", and only those (see below).
 - **It writes only to the destination context, in one namespace.** It creates
   the namespace and its objects with server-side apply (field manager
   `komolos-agent`), plus one temporary pod per volume (`komolos-restore-*`,
@@ -478,11 +481,31 @@ for the copy, or use `--skip-data`.
   app wrote during the copy.
 - **Database volumes are not file-copied.** A running database rewrites its
   files in place, so a tar of them is not a usable database, and the file-count
-  check cannot tell (sizes often stay the same). A claim mounted by a database
-  container (PostgreSQL, MySQL, MariaDB, Oracle, SQL Server, MongoDB images) is
-  created empty and reported, with the engine in `report.json`. Move its data
-  with the database's own tools, or stop the database and pass
-  `--copy-database-volumes`.
+  check cannot tell (sizes often stay the same).
+  - **PostgreSQL is copied live.** The schema is copied with
+    `pg_dump --schema-only`, then the destination subscribes to the source with
+    PostgreSQL's own logical replication: rows are copied while the app keeps
+    writing, and every change made meanwhile follows. The data goes from the
+    source database to the destination database, not through this machine.
+    At cutover (asked again, `yes` to go) the source's other workloads are
+    scaled to zero, the last changes drain, sequences are moved, the
+    destination's workloads start, and row counts are compared table by table
+    in a snapshot. The pause is measured and reported. It needs
+    `wal_level=logical` on the source and `POSTGRES_PASSWORD` on its pod; the
+    plan stops before writing anything if either is missing. Tables without a
+    primary key are listed: updates and deletes to them do not replicate.
+  - **Changes on the source** are listed in the plan before you type `yes`,
+    each with why and how it is undone: a publication, the replication slot
+    the destination's subscription creates, a temporary NodePort Service (not
+    with `--db-endpoint host:port`), and scaling the source's writers to zero
+    at cutover. The publication and Service are removed when the run ends; the
+    report prints the `kubectl scale` commands that undo the cutover. Every
+    other source command still goes through the read-only guard.
+  - **Other engines** (MySQL, MariaDB, Oracle, SQL Server, MongoDB images): the
+    claim is created empty and reported, with the engine in `report.json`.
+    Move the data with the database's own tools, or stop the database and pass
+    `--copy-database-volumes`, which file-copies every database volume as is
+    (PostgreSQL included) instead of copying it live.
 - **The source container needs `tar`** (and `sh`, `find`, `wc` for the check).
   Most images have them; distroless images do not, and their volumes are
   reported as not copied.

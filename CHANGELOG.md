@@ -45,6 +45,16 @@
   container, because a file copy of a live database is not consistent and the
   file-count check cannot detect it. The claim is created empty and reported;
   `--copy-database-volumes` copies it when the database is stopped.
+- `--migrate k8s` copies a running PostgreSQL live instead of file-copying
+  it: schema with `pg_dump --schema-only`, rows through logical replication
+  from the source database straight to the destination database while the app
+  keeps writing, then a cutover (asked again) that pauses writes, drains,
+  moves sequences, starts the destination workloads and compares row counts.
+  The pause is measured. The plan lists every change it makes on the source
+  (publication, replication slot, temporary NodePort Service, writers scaled
+  to zero at cutover) with why and how it is undone, before `yes`.
+  `--db-endpoint host:port` uses an address you already have instead of the
+  Service.
 - The mode flags (`--collect`, `--reads`, `--plan`, `--migrate`) still run one
   stage directly, for scripts and CI.
 
