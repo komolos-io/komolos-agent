@@ -72,6 +72,11 @@ Run one stage directly, for scripts and CI:
   komolos-agent --migrate k8s --from CTX --to CTX -n NAMESPACE [options]
                                                 move a namespace (config, secrets, workloads, volume data)
                                                 to another cluster; the source is only read
+  komolos-agent --plan db --from USER@HOST/DATABASE --to USER@HOST --to-ssh USER@HOST
+                                                check both servers and show the move; changes nothing
+  komolos-agent --migrate db --from USER@HOST/DATABASE --to USER@HOST --to-ssh USER@HOST [options]
+                                                move one MySQL or MariaDB database live to another server,
+                                                straight from source to destination; cuts over when you type it
   komolos-agent --print-wrapper                 the script target servers run
   komolos-agent --version
 
@@ -106,9 +111,9 @@ func splitMode(args []string) (mode, target string, rest []string, err error) {
 		}
 		switch {
 		case (mode == "collect" || mode == "reads") && target == "ssh":
-		case (mode == "plan" || mode == "migrate") && target == "k8s":
+		case (mode == "plan" || mode == "migrate") && (target == "k8s" || target == "db"):
 		case mode == "plan" || mode == "migrate":
-			return "", "", nil, fmt.Errorf("--%s needs a target: k8s", mode)
+			return "", "", nil, fmt.Errorf("--%s needs a target: k8s or db", mode)
 		default:
 			return "", "", nil, fmt.Errorf("--%s needs a target: ssh", mode)
 		}
@@ -123,7 +128,7 @@ func splitMode(args []string) (mode, target string, rest []string, err error) {
 }
 
 func main() {
-	mode, _, rest, err := splitMode(os.Args[1:])
+	mode, target, rest, err := splitMode(os.Args[1:])
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n\n%s", err, usage)
 		os.Exit(2)
@@ -138,10 +143,12 @@ func main() {
 		err = runSSH(ctx, rest)
 	case "reads":
 		err = runReads(rest)
-	case "plan":
-		err = runMigrate(ctx, rest, true, os.Stdin)
-	case "migrate":
-		err = runMigrate(ctx, rest, false, os.Stdin)
+	case "plan", "migrate":
+		if target == "db" {
+			err = runMigrateDB(ctx, rest, mode == "plan", os.Stdin)
+		} else {
+			err = runMigrate(ctx, rest, mode == "plan", os.Stdin)
+		}
 	case "print-wrapper":
 		_, err = os.Stdout.Write(wrapper)
 	case "version", "v":

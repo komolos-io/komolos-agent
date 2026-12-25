@@ -102,6 +102,13 @@ type Target struct {
 // only).
 func (t Target) HasPassword() bool { return t.password != "" }
 
+// Password is the password given for this run, for handing to the engine's
+// own client. Callers must not print it, save it or put it on a command line.
+func (t Target) Password() string { return t.password }
+
+// SetPassword gives the target a password that was not in its address.
+func (t *Target) SetPassword(p string) { t.password = p }
+
 func secretKey(k string) bool {
 	k = strings.ToLower(k)
 	for _, w := range []string{"pass", "secret", "token", "key", "cred"} {

@@ -370,7 +370,7 @@ func TestInitServersListDatabasesAsChecks(t *testing.T) {
 	if strings.Join(f.stages, ",") != "choose-source,scope,destination,checks,plan" {
 		t.Errorf("saves %v", f.stages)
 	}
-	for _, s := range []string{"Databases found", "web1, on the host, port 5433", "pick One database on this server", "MySQL and MariaDB live sync are outside v0.4", "Oracle is not moved by this version", "logical replication"} {
+	for _, s := range []string{"Databases found", "web1, on the host, port 5433", "pick One database on this server", "komolos-agent --migrate db", "Oracle is not moved by this version", "logical replication"} {
 		if !strings.Contains(out, s) {
 			t.Errorf("output lacks %q:\n%s", s, out)
 		}

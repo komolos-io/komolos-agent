@@ -53,7 +53,7 @@ func NotBuilt(e Engine) string {
 	case PostgreSQL:
 		return "Running this plan is not in this build yet. The live PostgreSQL copy runs today for databases inside Kubernetes (komolos-agent --migrate k8s); running it from a server or a database address comes next."
 	case MySQL, MariaDB:
-		return "MySQL and MariaDB live sync are outside v0.4. This plan is saved for later."
+		return "Running this plan from init is not in this build yet. The live " + e.Name() + " move runs from the command line today: komolos-agent --migrate db."
 	}
 	return "Moves of " + e.Name() + " are not in this build."
 }

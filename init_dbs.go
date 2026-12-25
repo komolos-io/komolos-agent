@@ -27,8 +27,7 @@ type hostDatabase struct {
 }
 
 // movable reports whether the database step can read and plan this engine.
-// v0.4 moves PostgreSQL with live sync; MySQL and MariaDB are read and
-// planned, and their live sync comes after v0.4. Other engines are listed
+// PostgreSQL, MySQL and MariaDB move with live sync; init plans them. Other engines are listed
 // only.
 func (d hostDatabase) movable() bool {
 	switch dbcheck.Engine(d.DB.Engine) {

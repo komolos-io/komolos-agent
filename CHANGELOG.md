@@ -66,9 +66,16 @@
 - The mode flags (`--collect`, `--reads`, `--plan`, `--migrate`) still run one
   stage directly, for scripts and CI.
 
+- `--plan db` and `--migrate db`: a live move of one MySQL or MariaDB database
+  between two servers, outside Kubernetes. It wraps `mysqldump` or
+  `mariadb-dump` and the engine's own replication. The copy runs on the
+  destination server, so no rows pass through the machine running
+  komolos-agent. It lists its source changes first, cuts over only on a typed
+  `cutover <database>`, measures the pause, and compares every table.
+
 ### Not in this build
 
-- Running a database plan, Build the move and node agents for servers, moving
+- Running a database plan from `init`, Build the move and node agents for servers, moving
   a whole cluster, and picking a cloud account.
 
 ### Removed

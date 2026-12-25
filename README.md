@@ -29,6 +29,10 @@ Each stage can also be run directly with a mode flag, for scripts and CI
   only reads the source and writes only to the destination you name. See
   [Migrating a Kubernetes namespace](#migrating-a-kubernetes-namespace).
 
+- **`--migrate db`**: moves one MySQL or MariaDB database live to another
+  server, straight from source to destination, and cuts over when you type it.
+  See [Migrating a MySQL or MariaDB database](#migrating-a-mysql-or-mariadb-database).
+
 It was built for migrations to onshore infrastructure with
 [komolos](https://komolos.com), but it needs no komolos account, and nothing it
 reads or writes is sent to komolos.
@@ -39,8 +43,10 @@ or background process, and nothing stays behind except the file you asked for.
 ## What it does not do
 
 Security teams usually ask these first. Everything below holds for every mode,
-except that `--migrate` writes to the destination cluster you name; its exact
-promises are in [its own section](#migrating-a-kubernetes-namespace).
+except that `--migrate` writes to the destination you name, and for a live
+database makes the source changes it lists first. The exact promises are in the
+sections on [Kubernetes](#migrating-a-kubernetes-namespace) and
+[databases](#migrating-a-mysql-or-mariadb-database).
 
 - **Installs nothing persistent.** One static binary. No service, daemon,
   scheduled task, registry key or background process. Delete the binary
@@ -228,10 +234,10 @@ pasted text. To keep it off the screen, leave it out of the address and set
 `PGPASSWORD` or `MYSQL_PWD`, or use `~/.pgpass` or `~/.my.cnf`; the client
 reads those itself.
 
-Running the plan is not in this build. The live PostgreSQL copy runs today
-for databases inside Kubernetes (`--migrate k8s`); running it from a server
-or a database address comes next. MySQL, MariaDB and Oracle live sync are
-outside v0.4.
+Running the plan from `init` is not in this build. The live PostgreSQL copy
+runs today for databases inside Kubernetes (`--migrate k8s`), and the live
+MySQL and MariaDB move runs with `--migrate db`. Oracle, SQL Server and
+MongoDB moves are not built yet.
 
 When you pick **One database** on servers you named, the same read-only
 server inventory runs first and lists the databases it finds on that
@@ -564,6 +570,57 @@ type `yes` so nothing was applied, 1 on error.
 
 A complete laptop demo with two local clusters is in
 [examples/kubernetes-migration](examples/kubernetes-migration/).
+
+## Migrating a MySQL or MariaDB database
+
+```sh
+export KOMOLOS_SOURCE_PASSWORD=… KOMOLOS_DEST_PASSWORD=…
+komolos-agent --plan db    --from admin@db1.offshore/shop --to admin@10.20.0.5 --to-ssh ops@10.20.0.5
+komolos-agent --migrate db --from admin@db1.offshore/shop --to admin@10.20.0.5 --to-ssh ops@10.20.0.5
+```
+
+The engine is recognised by itself. `--plan db` reads both servers and changes
+nothing. `--migrate db` runs the same checks, lists every change it will make
+on the source, and starts only when you type the database's name:
+
+1. **Copy.** `mysqldump` (or `mariadb-dump`) runs on the destination server and
+   reads one consistent snapshot straight from the source. SSH carries the
+   command, never the rows. On the destination server itself, leave out
+   `--to-ssh` and give `127.0.0.1` as `--to`.
+2. **Sync.** The engine's own replication streams every change made since that
+   snapshot. Stay in sync as long as you like.
+3. **Cutover**, when you type `cutover shop`. The source goes read-only, the
+   last changes drain, scheduled events move, and the destination is ready. The
+   pause is measured. If any step fails before that, the source takes writes
+   again.
+4. **Verify.** Rows are counted in every table on both servers, against a
+   snapshot taken before the application is let in. `--checksum` also compares
+   `CHECKSUM TABLE`.
+
+**What changes on the source:** a user `komolos_repl` that can read this
+database and follow the binary log, dropped at the end and kept out of the
+binary log; a brief read lock when the copy starts; read-only mode at cutover.
+Read-only stays on as the fallback, and the report prints the command to undo
+it. Going back is safe only until the destination takes new writes.
+
+**Limits:**
+
+- One database per run, same engine on both sides, destination not older.
+- It needs row-based binary logs and InnoDB tables; the checks say so.
+- Read-only mode covers the whole source server. If it holds other databases,
+  the move is refused unless you pass `--pause-whole-server`.
+- An application signed in with admin rights can write past read-only mode, so
+  that is refused too. The check sees accounts connected at that moment.
+- Accounts and grants are not copied; the checks name the ones that views,
+  routines, triggers and events need.
+- The first copy is single-threaded and starts again from zero if interrupted.
+  The stream after it reconnects by itself.
+- Don't change the schema during the move; cutover is refused if the two sides
+  differ.
+- TLS encrypts the copy and the stream, but the source's certificate is not
+  verified against a CA.
+- Managed services (RDS, Azure Database, Cloud SQL) are untested, and some do
+  not allow the read lock or read-only mode this uses.
 
 ## Verifying a download by hand
 
