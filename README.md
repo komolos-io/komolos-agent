@@ -389,6 +389,33 @@ future), not checked (configured; only the provider can say if it still
 works), expired (sign in again) or could not check (`--check` could not reach
 the provider or cluster).
 
+## Checking a database before a move
+
+```sh
+komolos-agent --precheck postgres             # asks for each value, then checks
+komolos-agent --precheck postgres "postgresql://postgres@db1:5432/shop?sslmode=require" \
+  --to "postgresql://postgres@db2:5432/?sslmode=require" --no-input   # exit 3 when something must be fixed first
+```
+
+Lists what a live move would trip on or leave behind, in four groups:
+
+- **Fix before the move:** tables with no key, row security, missing
+  extensions, logins or tablespaces, an open transaction, server settings, an
+  older or non-empty destination, another text encoding.
+- **Do during the copy:** rows an extension makes on both sides (PostGIS),
+  triggers that would run twice.
+- **Won't move by itself:** logins, permissions, large objects, materialized
+  views, unlogged tables, settings, scheduled jobs, other databases.
+- **Worth knowing:** other readers of the database, remote tables, room for
+  the change log.
+
+The screen shows the blockers' fixes; the report,
+`komolos-precheck-HOST-DATABASE.md` (or JSON with `-o FILE.json`), has every
+name and every fix. It only reads: one read-only session over catalogs and
+settings, no table's rows. Setting values, job commands and foreign server
+logins are never selected. Free disk space cannot be read through PostgreSQL,
+so the report says how much to look for and where. PostgreSQL 10 and later.
+
 ## Setting up a connection before a move
 
 ```sh

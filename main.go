@@ -17,6 +17,7 @@
 //	komolos-agent --reads ssh --targets hosts.txt      # show the exact commands, run nothing
 //	komolos-agent --collect ssh --targets hosts.txt    # Linux servers over SSH
 //	komolos-agent --print-wrapper > komolos-discover   # script for target servers
+//	komolos-agent --precheck postgres                  # what a move would trip on or leave behind
 //	komolos-agent --connect postgres                   # set up and test the source database's connection
 //	komolos-agent --plan k8s --from eks-prod --to lagos -n shop
 //	komolos-agent --migrate k8s --from eks-prod --to lagos -n shop
@@ -68,6 +69,9 @@ Run one stage directly, for scripts and CI:
                                                 inventory Linux servers, read-only
   komolos-agent --reads ssh (--targets FILE | --host ...)
                                                 show the exact ssh commands; runs nothing
+  komolos-agent --precheck postgres [ADDRESS] [--to ADDRESS]
+                                                before a move: what would stop it, what it would leave
+                                                behind; only reads
   komolos-agent --connect postgres [ADDRESS] [--from-host [USER@]HOST | --from-pod NAMESPACE/POD --context CTX]
                                                 fill in the source database's connection and test it
                                                 from the destination, before a move; changes nothing
@@ -116,12 +120,12 @@ func splitMode(args []string) (mode, target string, rest []string, err error) {
 		default:
 			return "", "", nil, fmt.Errorf("--%s needs a target: ssh", mode)
 		}
-	case "connect":
+	case "connect", "precheck":
 		if !hasValue && len(rest) > 0 {
 			target, rest = rest[0], rest[1:]
 		}
 		if target != "postgres" {
-			return "", "", nil, errors.New("--connect needs a target: postgres")
+			return "", "", nil, fmt.Errorf("--%s needs a target: postgres", mode)
 		}
 	case "print-wrapper", "version", "v", "help", "h":
 		if hasValue {
@@ -153,6 +157,8 @@ func main() {
 		err = runMigrate(ctx, rest, true, os.Stdin)
 	case "migrate":
 		err = runMigrate(ctx, rest, false, os.Stdin)
+	case "precheck":
+		err = runPrecheck(ctx, rest)
 	case "connect":
 		err = runConnect(ctx, rest)
 	case "print-wrapper":

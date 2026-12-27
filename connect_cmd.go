@@ -107,6 +107,8 @@ type connectFlow struct {
 	// elsewhere is set when the destination is not where the test runs, or
 	// nobody said that it is.
 	elsewhere bool
+	// reading is set by the early check, which measures no speed.
+	reading bool
 
 	host, identity, jump                      string
 	pod, kctx, container, kubeconfig, kubectl string
@@ -293,7 +295,9 @@ func (c *connectFlow) change() bool {
 	if c.checksCertificate() {
 		steps = append(steps, askCA)
 	}
-	steps = append(steps, askSpeed)
+	if !c.reading {
+		steps = append(steps, askSpeed)
+	}
 	opts := make([]ui.Option, len(steps))
 	for i, s := range steps {
 		opts[i] = ui.Option{Label: s, Detail: c.value(s)}
@@ -356,7 +360,11 @@ func (c *connectFlow) ask(step string, change bool) bool {
 	found := c.env.Found()
 	switch step {
 	case askAddress:
-		return c.text(step, "the server as the destination reaches it: host, host:port or postgresql://...", found.Host, "$PGHOST", change, func(s string) error {
+		hint := "the server as the destination reaches it: host, host:port or postgresql://..."
+		if c.reading {
+			hint = "host, host:port or postgresql://..."
+		}
+		return c.text(step, hint, found.Host, "$PGHOST", change, func(s string) error {
 			had := c.conn.Port
 			if err := c.setAddress(s); err != nil {
 				return err
