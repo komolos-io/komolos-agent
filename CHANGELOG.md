@@ -4,6 +4,13 @@
 
 ### Added
 
+- `komolos-agent --connect postgres` fills in the source database's connection
+  and tests it from the machine that will use it (a server over SSH, a pod, or
+  this one) before any move: name, port, encryption and certificate, login,
+  server settings, whether the copy's own login is let in, rights, large
+  replies, delay and, if asked, speed. It stops at the first failure with what
+  to change and on which side, and tests again after each fix. It changes
+  nothing on either side, and no existing command changes.
 - `komolos-agent init [DIR]` (also plain `komolos-agent`) starts a move: it
   opens the workspace `DIR/komolos.yaml`, shows Choose source, then asks the
   scope and the destination, runs read-only checks and shows the plan, saving

@@ -389,6 +389,58 @@ future), not checked (configured; only the provider can say if it still
 works), expired (sign in again) or could not check (`--check` could not reach
 the provider or cluster).
 
+## Setting up a connection before a move
+
+```sh
+komolos-agent --connect postgres              # asks for each value, then tests
+komolos-agent --connect postgres db1.shop.internal --database shop --user postgres \
+  --encryption verify-full --ca /etc/ssl/certs/shop-ca.crt \
+  --from-host root@db2 --no-input             # one test, for scripts (exit 3 if it fails)
+```
+
+A live copy runs straight from the source database to the destination, so
+the destination has to reach the source. This fills in that connection
+(address, port, database, user, password, encryption, CA certificate) and
+tests it **from the machine that will use it**: the destination server over
+SSH (`--from-host`), a pod in the destination cluster
+(`--from-pod NAMESPACE/POD --context CTX`), or this machine. Values found in
+PostgreSQL's own variables and password file are offered, marked with where
+they came from.
+
+The checks run in the order the connection is made and stop at the first
+failure:
+
+| Check | What it proves |
+| --- | --- |
+| Tested from | the place answers and has `psql` |
+| Name, port | the name resolves there and the port opens; a closed port, a dropped packet, a missing route and a proxy with nothing behind it are told apart |
+| Encryption | the server's certificate is signed by the CA given, in date and names this address, and the destination database's own user can read the CA file |
+| Login | the user, password and database; shows the address the server sees, after NAT |
+| Server settings | PostgreSQL 10 or later, a primary, `wal_level=logical`, a free slot and sender |
+| Copy's own login | `pg_hba.conf` lets `komolos_repl` in from there, over a replication connection; finds connection poolers |
+| Rights | the user can create the copy's login and publication |
+| Large replies | 4 MB arrives whole, so full-size packets are not lost on a tunnel |
+| Delay, speed | the round trip, and with `--speed` how fast made-up rows move on one connection and on four |
+
+A failure says what was seen, what to change (the exact `pg_hba.conf` lines,
+for example) and on which side. **Test again** repeats the test after a fix;
+**Change a value** asks for one value and keeps the rest. Only a connection
+that passed every check is offered for a move, as
+`--db-endpoint HOST:PORT` for Kubernetes or as the source address for `init`.
+
+- **It changes nothing on either side.** It reads settings and made-up rows,
+  never a table. The login check signs in as `komolos_repl` with a random
+  password on purpose, which leaves one failed login in the source's log.
+- **The password** stays in memory and reaches `psql` through its environment,
+  or through standard input on the destination: never a command line, the
+  screen or the report (`komolos-connection-HOST-DATABASE.json`).
+- **SSH** uses your own keys and `known_hosts`, asks for no password and
+  accepts no new host key. It carries the test's commands and answers only.
+- **Limits.** The moves do not take the certificate setting yet: `init` passes
+  on `sslmode` only, and `--migrate k8s` encrypts when the server offers it.
+  Nothing can be run on a managed destination, so test from a machine in its
+  network. PostgreSQL only for now.
+
 ## SSH mode (Linux servers anywhere)
 
 ```sh

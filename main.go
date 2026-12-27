@@ -17,6 +17,7 @@
 //	komolos-agent --reads ssh --targets hosts.txt      # show the exact commands, run nothing
 //	komolos-agent --collect ssh --targets hosts.txt    # Linux servers over SSH
 //	komolos-agent --print-wrapper > komolos-discover   # script for target servers
+//	komolos-agent --connect postgres                   # set up and test the source database's connection
 //	komolos-agent --plan k8s --from eks-prod --to lagos -n shop
 //	komolos-agent --migrate k8s --from eks-prod --to lagos -n shop
 package main
@@ -67,6 +68,9 @@ Run one stage directly, for scripts and CI:
                                                 inventory Linux servers, read-only
   komolos-agent --reads ssh (--targets FILE | --host ...)
                                                 show the exact ssh commands; runs nothing
+  komolos-agent --connect postgres [ADDRESS] [--from-host [USER@]HOST | --from-pod NAMESPACE/POD --context CTX]
+                                                fill in the source database's connection and test it
+                                                from the destination, before a move; changes nothing
   komolos-agent --plan k8s --from CTX --to CTX -n NAMESPACE
                                                 show what a migration would move; changes nothing
   komolos-agent --migrate k8s --from CTX --to CTX -n NAMESPACE [options]
@@ -112,6 +116,13 @@ func splitMode(args []string) (mode, target string, rest []string, err error) {
 		default:
 			return "", "", nil, fmt.Errorf("--%s needs a target: ssh", mode)
 		}
+	case "connect":
+		if !hasValue && len(rest) > 0 {
+			target, rest = rest[0], rest[1:]
+		}
+		if target != "postgres" {
+			return "", "", nil, errors.New("--connect needs a target: postgres")
+		}
 	case "print-wrapper", "version", "v", "help", "h":
 		if hasValue {
 			return "", "", nil, fmt.Errorf("--%s takes no value", mode)
@@ -142,6 +153,8 @@ func main() {
 		err = runMigrate(ctx, rest, true, os.Stdin)
 	case "migrate":
 		err = runMigrate(ctx, rest, false, os.Stdin)
+	case "connect":
+		err = runConnect(ctx, rest)
 	case "print-wrapper":
 		_, err = os.Stdout.Write(wrapper)
 	case "version", "v":
