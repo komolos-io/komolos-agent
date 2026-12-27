@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/komolos-io/komolos-agent/internal/dbcheck"
+	"github.com/komolos-io/komolos-agent/internal/migrate/k8s"
 	sshhost "github.com/komolos-io/komolos-agent/internal/providers/ssh"
 	"github.com/komolos-io/komolos-agent/internal/sessions"
 	"github.com/komolos-io/komolos-agent/internal/ui"
@@ -33,6 +34,9 @@ var initFlags = map[string]bool{
 type stages struct {
 	migrate func(ctx context.Context, args []string, in io.Reader) error
 	collect func(ctx context.Context, args []string) error
+	// apps lists what runs on a cluster; hidden counts Kubernetes' own
+	// namespaces, which are left out.
+	apps func(ctx context.Context, kubeconfig, cluster string) (apps []k8s.App, hidden int, err error)
 	// databases reads the databases the server inventory found.
 	databases func(inventoryPath string) []hostDatabase
 	exists    func(path string) bool
@@ -43,8 +47,13 @@ type stages struct {
 }
 
 var realStages = stages{
-	migrate:   func(ctx context.Context, args []string, in io.Reader) error { return runMigrate(ctx, args, false, in) },
-	collect:   runSSH,
+	migrate: func(ctx context.Context, args []string, in io.Reader) error { return runMigrate(ctx, args, false, in) },
+	collect: runSSH,
+	apps: func(ctx context.Context, kubeconfig, cluster string) ([]k8s.App, int, error) {
+		ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		defer cancel()
+		return k8s.ListApps(ctx, k8s.Kubectl{Kubeconfig: kubeconfig, Context: cluster})
+	},
 	databases: serverDatabases,
 	exists: func(p string) bool {
 		st, err := os.Stat(p)
@@ -256,11 +265,10 @@ func (f *flow) cluster(src string) error {
 	if err := f.save(workspace.StageSource); err != nil {
 		return err
 	}
-	f.t.Section("Scope")
-	f.t.Row(ui.Item, "One namespace", "this version moves one namespace at a time; a whole cluster comes later")
-	ns := f.ask("Namespace to move?", "on "+src)
+	f.t.Section("App")
+	ns := f.chooseApp(src)
 	if ns == "" {
-		return f.stop("No namespace given.")
+		return f.stop("No app chosen.")
 	}
 	f.part.Scope = &workspace.Scope{Kind: "namespace", Items: []string{ns}}
 	if err := f.save(workspace.StageScope); err != nil {
@@ -297,6 +305,66 @@ func (f *flow) cluster(src string) error {
 		}
 	}
 	return err
+}
+
+// chooseApp reads what runs on the cluster and lists it, so nobody has to
+// know a namespace by heart. An app is one namespace. When this login may not
+// list the whole cluster, its name is asked for instead.
+func (f *flow) chooseApp(src string) string {
+	typed := func() string {
+		return f.ask("Namespace to move?", "the app's name on "+src+", from: kubectl get namespaces")
+	}
+	if f.apps == nil {
+		return typed()
+	}
+	live := f.t.Start("Apps", "reading what runs on "+src)
+	apps, hidden, err := f.apps(f.ctx, f.kubeconfig, src)
+	if err != nil {
+		live.Done(ui.Warn, "this login can't list them: "+firstLine(err.Error()))
+		return typed()
+	}
+	if len(apps) == 0 {
+		live.Done(ui.Warn, "nothing runs on "+src+" that could be moved")
+		return ""
+	}
+	found := plural(len(apps), "found on "+src, "app", "apps")
+	if hidden > 0 {
+		found += " · Kubernetes' own parts are not shown"
+	}
+	live.Done(ui.OK, found)
+	f.t.Blank()
+	opts := make([]ui.Option, len(apps))
+	for i, a := range apps {
+		opts[i] = opt(a.Name, describeApp(a))
+	}
+	for {
+		k, s := f.t.Pick("Which app do you want to move?", "number or name", opts)
+		if k > 0 {
+			return apps[k-1].Name
+		}
+		if s == "" {
+			return ""
+		}
+		f.t.Note(ui.Warn, "There is no app called "+s+" on "+src+".")
+	}
+}
+
+// describeApp says what an app is made of, in a few words.
+func describeApp(a k8s.App) string {
+	var d []string
+	if a.Programs > 0 {
+		d = append(d, plural(a.Programs, "", "program", "programs"))
+	}
+	for _, e := range a.Databases {
+		d = append(d, dbcheck.Engine(e).Name())
+	}
+	if a.Storage > 0 {
+		d = append(d, ui.Bytes(a.Storage)+" of disk")
+	}
+	if a.Scheduled > 0 {
+		d = append(d, plural(a.Scheduled, "", "scheduled job", "scheduled jobs"))
+	}
+	return strings.Join(d, " · ")
 }
 
 // servers: the engineer names Linux servers, picks how much of them moves,

@@ -17,6 +17,7 @@ import (
 
 	"github.com/komolos-io/komolos-agent/internal/dbcheck"
 	"github.com/komolos-io/komolos-agent/internal/inventory"
+	"github.com/komolos-io/komolos-agent/internal/migrate/k8s"
 	"github.com/komolos-io/komolos-agent/internal/sessions"
 	"github.com/komolos-io/komolos-agent/internal/ui"
 	"github.com/komolos-io/komolos-agent/internal/workspace"
@@ -42,10 +43,12 @@ type fakes struct {
 	listening func(address string) bool
 	found     []hostDatabase // what the server inventory finds
 	invPaths  []string
+	// apps, when set, answers what runs on a cluster.
+	apps func() ([]k8s.App, int, error)
 }
 
 func (f *fakes) st() stages {
-	return stages{
+	st := stages{
 		migrate: func(_ context.Context, args []string, in io.Reader) error {
 			if _, ok := in.(*bufio.Reader); !ok {
 				panic("migration must read from the shared reader")
@@ -104,6 +107,10 @@ func (f *fakes) st() stages {
 			return nil
 		},
 	}
+	if f.apps != nil {
+		st.apps = func(context.Context, string, string) ([]k8s.App, int, error) { return f.apps() }
+	}
+	return st
 }
 
 func kube(name string, st sessions.Status) sessions.Session {
@@ -156,6 +163,48 @@ func TestInitKubernetesHandsOverToMigrate(t *testing.T) {
 	for _, s := range []string{`context: "lagos"`, `namespace: "shop"`, `kind: "kubernetes"`} {
 		if !strings.Contains(f.yaml, s) {
 			t.Errorf("komolos.yaml lacks %s:\n%s", s, f.yaml)
+		}
+	}
+}
+
+// Nobody has to know a namespace: the apps are read and listed.
+func TestInitListsTheApps(t *testing.T) {
+	two := func() ([]k8s.App, int, error) {
+		return []k8s.App{{Name: "shop", Programs: 4, Databases: []string{"postgresql"}, Storage: 20 << 30}, {Name: "blog", Programs: 1, Scheduled: 1}}, 3, nil
+	}
+	f := &fakes{apps: two}
+	out, err := run(t, f, kubeChoice(), "2\n1\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.migrated) != 1 || !strings.Contains(strings.Join(f.migrated[0], " "), "-n blog") {
+		t.Errorf("%v\n%s", f.migrated, out)
+	}
+	for _, want := range []string{"2 apps found on eks-prod", "4 programs · PostgreSQL · 21.5 GB of disk", "1 program · 1 scheduled job", "Which app do you want to move?"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Namespace to move?") {
+		t.Error("a name was asked for although the apps are known")
+	}
+
+	// A name that is not there is refused, not passed on.
+	f = &fakes{apps: two}
+	if out, _ = run(t, f, kubeChoice(), "shp\nSHOP\n1\n"); !strings.Contains(out, "There is no app called shp") || len(f.migrated) != 1 || !strings.Contains(strings.Join(f.migrated[0], " "), "-n shop") {
+		t.Errorf("%v\n%s", f.migrated, out)
+	}
+
+	// A login that may not list the cluster is asked for the name instead.
+	f = &fakes{apps: func() ([]k8s.App, int, error) { return nil, 0, errors.New("forbidden") }}
+	if out, _ = run(t, f, kubeChoice(), "shop\n1\n"); !strings.Contains(out, "this login can't list them") || len(f.migrated) != 1 {
+		t.Errorf("%v\n%s", f.migrated, out)
+	}
+
+	// An empty cluster and no answer both stop, with nothing moved.
+	for _, f := range []*fakes{{apps: func() ([]k8s.App, int, error) { return nil, 2, nil }}, {apps: two}} {
+		if out, _ = run(t, f, kubeChoice(), ""); !strings.Contains(out, "No app chosen") || len(f.migrated) != 0 {
+			t.Errorf("%v\n%s", f.migrated, out)
 		}
 	}
 }

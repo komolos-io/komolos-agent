@@ -20,6 +20,10 @@
   destination server when there is one, and lists what would stop a live move,
   what to do during it, what it would leave behind and what is worth knowing.
   It only reads. Exit code 3 when something must be fixed first.
+- The guided flow lists the apps on the source cluster, with their programs,
+  databases and disk, and asks which one to move. Nobody has to know a
+  namespace by heart. A login that may not list the cluster is still asked
+  for the name.
 - `komolos-agent init [DIR]` (also plain `komolos-agent`) starts a move: it
   opens the workspace `DIR/komolos.yaml`, shows Choose source, then asks the
   scope and the destination, runs read-only checks and shows the plan, saving
