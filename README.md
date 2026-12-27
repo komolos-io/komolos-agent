@@ -50,8 +50,10 @@ you type the source database's name; their exact promises are in
   and it is gone; the only thing it leaves is the output file you asked for.
 - **Phones home to no one.** No telemetry, analytics, licence check or
   auto-update. Its only network traffic is to the SSH hosts, databases or
-  Kubernetes clusters you name, and, only with `--check`, to the cloud
-  providers whose logins Choose source lists, through their own CLIs.
+  Kubernetes clusters you name, and to cloud providers through their own CLIs
+  in three cases: with `--check`, to those whose logins Choose source lists;
+  with `--ready aws-lagos` or AWS Lagos as the destination, to AWS; and when
+  you run a provider's sign-in.
 - **Keeps no secrets.** A password in a database connection string is used for
   that run only: it goes to `psql` or `mysql` through their environment, never
   on a command line, and never into `komolos.yaml`, the screen or an error
