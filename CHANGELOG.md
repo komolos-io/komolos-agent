@@ -66,7 +66,8 @@
   source; 0.1 files are read as one part). Saves take `komolos.yaml.lock`
   and change only their own part, so jobs in one window and `init` in other
   terminals on the same folder can save at once; parts saved elsewhere show
-  in the jobs panel.
+  in the jobs panel. On Windows a save or read waits a moment when another
+  window has the file open.
 - Exit status 4 when a Kubernetes copy was planned but not applied.
 - `--collect ssh` lists the database engines on each server
   (`hosts[].databases`: PostgreSQL, MySQL, MariaDB, Oracle, SQL Server,

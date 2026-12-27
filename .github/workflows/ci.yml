@@ -32,6 +32,8 @@ jobs:
       - uses: actions/setup-go@v5
         with: { go-version-file: go.mod }
       - run: go test ./...
+      - name: several windows saving one move, over and over
+        run: go test -count=25 -run 'TestUpdate|TestLock' ./internal/workspace
       - name: the program itself starts
         run: |
           go build -o komolos-agent.exe .

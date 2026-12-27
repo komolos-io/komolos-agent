@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -33,13 +35,17 @@ func Lock(dir string) (unlock func(), err error) {
 	path := LockPath(dir)
 	deadline := time.Now().Add(LockWait)
 	for wait := 5 * time.Millisecond; ; wait = min(wait*2, 200*time.Millisecond) {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		var f *os.File
+		err := patiently(func() (err error) {
+			f, err = os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+			return err
+		})
 		if err == nil {
 			host, _ := os.Hostname()
 			fmt.Fprintf(f, "komolos-agent pid %d on %s since %s\n", os.Getpid(), host, time.Now().UTC().Format(time.RFC3339))
 			f.Close()
 			return func() {
-				os.Remove(path)
+				_ = patiently(func() error { return os.Remove(path) })
 				inProcess.Unlock()
 			}, nil
 		}
@@ -63,4 +69,28 @@ func Lock(dir string) (unlock func(), err error) {
 		}
 		time.Sleep(wait)
 	}
+}
+
+// busyFor is how long patiently keeps trying.
+const busyFor = 3 * time.Second
+
+// patiently runs one file operation, and on Windows tries again for a moment
+// when it is refused because another process has the file open or is just
+// deleting it. Windows reports both as if the file were not allowed, so a
+// folder that really can't be written to fails too, after busyFor.
+func patiently(op func() error) error {
+	deadline := time.Now().Add(busyFor)
+	for {
+		err := op()
+		if !busy(err) || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func busy(err error) bool {
+	const sharingViolation, lockViolation = syscall.Errno(32), syscall.Errno(33)
+	return err != nil && runtime.GOOS == "windows" &&
+		(errors.Is(err, fs.ErrPermission) || errors.Is(err, sharingViolation) || errors.Is(err, lockViolation))
 }

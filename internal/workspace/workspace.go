@@ -180,7 +180,11 @@ func Exists(dir string) bool {
 // lock: Save replaces the file whole, so a reader sees either the old file or
 // the new one.
 func Load(dir string) (*State, error) {
-	b, err := os.ReadFile(Path(dir))
+	var b []byte
+	err := patiently(func() (err error) {
+		b, err = os.ReadFile(Path(dir))
+		return err
+	})
 	if errors.Is(err, fs.ErrNotExist) {
 		return &State{SchemaVersion: SchemaVersion, Parts: []Part{}}, nil
 	}
@@ -249,7 +253,11 @@ func Save(dir string, s *State, now time.Time) error {
 		os.Remove(tmp.Name())
 		return err
 	}
-	return os.Rename(tmp.Name(), Path(dir))
+	if err := patiently(func() error { return os.Rename(tmp.Name(), Path(dir)) }); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	return nil
 }
 
 // Write renders the state as YAML.

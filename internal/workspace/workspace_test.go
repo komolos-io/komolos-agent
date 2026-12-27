@@ -162,7 +162,8 @@ func TestUpdateConcurrentJobs(t *testing.T) {
 }
 
 // Two terminals on the same move: separate processes, each saving its own
-// part over and over. Neither loses the other's part.
+// part over and over, while the jobs panel reads. Neither loses the other's
+// part, and no read or save fails.
 func TestUpdateTwoProcesses(t *testing.T) {
 	if dir := os.Getenv("KOMOLOS_TEST_WRITER_DIR"); dir != "" {
 		p := &Part{ID: os.Getenv("KOMOLOS_TEST_WRITER_ID"), Source: Source{Kind: "servers"}}
@@ -186,10 +187,29 @@ func TestUpdateTwoProcesses(t *testing.T) {
 		}
 		cmds = append(cmds, c)
 	}
+	done, reads := make(chan struct{}), make(chan error, 1)
+	go func() {
+		for {
+			select {
+			case <-done:
+				reads <- nil
+				return
+			default:
+			}
+			if _, err := Load(dir); err != nil {
+				reads <- err
+				return
+			}
+		}
+	}()
 	for _, c := range cmds {
 		if err := c.Wait(); err != nil {
-			t.Fatal(err)
+			t.Error(err)
 		}
+	}
+	close(done)
+	if err := <-reads; err != nil {
+		t.Errorf("reading during saves: %v", err)
 	}
 	s, err := Load(dir)
 	if err != nil {
