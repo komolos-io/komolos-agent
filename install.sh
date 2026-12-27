@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install komolos-agent on Linux or macOS.
+# Install komolos-agent on Linux, macOS, or Windows from Git Bash.
 #
 #   curl -fsSL https://raw.githubusercontent.com/komolos-io/komolos-agent/main/install.sh | sh
 #
@@ -12,6 +12,9 @@
 # verifies the checksums file's signature if cosign is installed, and installs
 # one binary. It installs nothing if any check fails. Without root it installs
 # to ~/.local/bin; as root, to /usr/local/bin. It never asks for sudo.
+#
+# In Git Bash, MSYS2 or Cygwin on Windows it runs the Windows installer
+# (install.ps1), which makes the same checks and sets the Windows PATH.
 #
 # Everything runs inside main(), called on the last line, so a partly
 # downloaded copy of this script does nothing.
@@ -58,12 +61,35 @@ ART
 }
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# windows_install hands over to the Windows installer and exits with its
+# result. Git Bash has no irm or iex, but it can start PowerShell, which does.
+windows_install() {
+	ps=''
+	for p in powershell.exe pwsh.exe "${SYSTEMROOT:-C:/Windows}/System32/WindowsPowerShell/v1.0/powershell.exe"; do
+		if have "$p"; then
+			ps=$p
+			break
+		fi
+	done
+	[ -n "$ps" ] || fail "PowerShell was not found. Download the Windows zip from https://github.com/$REPO/releases/latest"
+	url=${KOMOLOS_INSTALL_PS1:-https://raw.githubusercontent.com/$REPO/main/install.ps1}
+	# PSModulePath from another PowerShell breaks this one. The two MSYS
+	# settings keep Git Bash from rewriting the address as a file path. The
+	# script itself may be arriving on standard input, so nothing else reads it.
+	MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' env -u PSModulePath "$ps" -NoProfile -ExecutionPolicy Bypass \
+		-Command "\$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol='Tls12'; irm '$url' | iex" </dev/null ||
+		fail "the Windows installer did not finish; nothing else was changed"
+	say "  ${C_DIM}Next${C_OFF}  open a new Git Bash window, then run ${C_AQUA}$BIN${C_OFF}"
+	say ""
+	exit 0
+}
+
 detect_platform() {
 	os=$(uname -s)
 	case "$os" in
 	Linux) os=linux ;;
 	Darwin) os=darwin ;;
-	MINGW* | MSYS* | CYGWIN*) fail "on Windows, use PowerShell: irm https://raw.githubusercontent.com/$REPO/main/install.ps1 | iex" ;;
+	MINGW* | MSYS* | CYGWIN*) windows_install ;;
 	*) fail "unsupported OS: $os" ;;
 	esac
 	arch=$(uname -m)

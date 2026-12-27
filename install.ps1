@@ -2,6 +2,10 @@
 #
 #   irm https://raw.githubusercontent.com/komolos-io/komolos-agent/main/install.ps1 | iex
 #
+# From Git Bash, use the same line as Linux and macOS:
+#
+#   curl -fsSL https://raw.githubusercontent.com/komolos-io/komolos-agent/main/install.sh | sh
+#
 # Pin a version first:  $env:KOMOLOS_VERSION = "v0.2.0"
 #
 # Downloads the matching zip from the GitHub Release, checks its SHA-256
@@ -83,14 +87,19 @@
         $line = Get-Content (Join-Path $tmp "checksums.txt") | Where-Object { ($_ -split '\s+')[1] -eq $archive }
         if (-not $line) { throw "$archive is not listed in checksums.txt" }
         $want = ($line -split '\s+')[0].ToLower()
-        $got = (Get-FileHash -Algorithm SHA256 (Join-Path $tmp $archive)).Hash.ToLower()
+        # .NET rather than Get-FileHash and Expand-Archive: Windows' default
+        # execution policy (Restricted) can refuse to load those two.
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $stream = [IO.File]::OpenRead((Join-Path $tmp $archive))
+        try { $got = ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLower() } finally { $stream.Dispose(); $sha.Dispose() }
         if ($want -ne $got) { throw "checksum mismatch for $archive (want $want, got $got); nothing installed" }
         Row "ok" "Checksum" "matches checksums.txt"
 
-        Expand-Archive -Path (Join-Path $tmp $archive) -DestinationPath $tmp -Force
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $tmp $archive), (Join-Path $tmp "files"))
         $dir = Join-Path $env:LOCALAPPDATA "Programs\komolos"
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
-        Copy-Item -Force (Join-Path $tmp "$bin.exe") (Join-Path $dir "$bin.exe")
+        Copy-Item -Force (Join-Path $tmp "files\$bin.exe") (Join-Path $dir "$bin.exe")
 
         $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
         if (($userPath -split ';') -notcontains $dir) {
