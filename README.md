@@ -82,10 +82,10 @@ The design follows four rules:
 ## Install
 
 ```sh
-# Linux, macOS (no root needed; installs to ~/.local/bin)
+# Linux, macOS, or Windows in Git Bash
 curl -fsSL https://raw.githubusercontent.com/komolos-io/komolos-agent/main/install.sh | sh
 
-# Windows PowerShell
+# Windows, in PowerShell
 irm https://raw.githubusercontent.com/komolos-io/komolos-agent/main/install.ps1 | iex
 
 # With Go installed
@@ -388,6 +388,31 @@ A session shows as active (confirmed, or holding an expiry still in the
 future), not checked (configured; only the provider can say if it still
 works), expired (sign in again) or could not check (`--check` could not reach
 the provider or cluster).
+
+## Checking an AWS account for Lagos
+
+```sh
+komolos-agent --ready aws-lagos               # says what is missing, and checks again after each fix
+komolos-agent --ready aws-lagos --profile shop --no-input   # one check, for scripts (exit 3 when something is left)
+```
+
+AWS runs servers and disks in Lagos as a Local Zone of its Cape Town region.
+Both are off in a new account. The check uses the `aws` command and the login
+already on this machine, and looks at:
+
+- whether Cape Town, then Lagos, is turned on. Turning them on is free. Only
+  AWS support can turn Lagos off again;
+- which server sizes the account can start there, and how many CPUs it may run;
+- whether it has a network in Lagos, and whether that network reaches the
+  internet or a private gateway.
+
+For whatever is missing it gives the command to run, with the account's own
+IDs filled in. It changes nothing itself: only `describe-` and `get-` commands
+are run, and `komolos-aws-lagos.md` (or JSON with `-o FILE.json`) lists each
+one. It does not prove that the login may start servers.
+
+RDS, S3 and NAT gateways are not in Lagos, disks there are gp2, and disk
+snapshots are kept in Cape Town.
 
 ## Checking a database before a move
 

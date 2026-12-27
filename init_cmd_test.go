@@ -29,14 +29,16 @@ const pgOut = "version\t16.4\ndatabase\tshop\nsize_bytes\t1500000000\nwal_level\
 
 // fakes stands in for everything the flow reaches outside itself.
 type fakes struct {
-	migrated  [][]string
-	collected [][]string
-	answer    error
-	files     map[string]bool
-	stages    []string
-	yaml      string
-	runs      []dbcheck.Command
-	dbReply   map[string]string // client name: output
+	lagosRuns  int
+	lagosReady bool
+	migrated   [][]string
+	collected  [][]string
+	answer     error
+	files      map[string]bool
+	stages     []string
+	yaml       string
+	runs       []dbcheck.Command
+	dbReply    map[string]string // client name: output
 	// dbReplyBy, when set, answers by the whole command (to tell the
 	// source from the destination).
 	dbReplyBy func(c dbcheck.Command) (string, bool)
@@ -63,6 +65,11 @@ func (f *fakes) st() stages {
 		databases: func(p string) []hostDatabase {
 			f.invPaths = append(f.invPaths, p)
 			return f.found
+		},
+		lagos: func(_ context.Context, t term, dir string) (bool, error) {
+			f.lagosRuns++
+			t.Text("AWS Lagos looked at for " + dir)
+			return f.lagosReady, nil
 		},
 		exists: func(p string) bool { return f.files[p] },
 		dial: func(_ context.Context, address string) (net.Conn, error) {
@@ -524,5 +531,34 @@ func TestRunnable(t *testing.T) {
 		if ok != (c.want == "") || !strings.Contains(why, c.want) {
 			t.Errorf("%s: %v %q", name, ok, why)
 		}
+	}
+}
+
+// Picking AWS Lagos checks the account before a server is asked for, and
+// stops there when it is not ready.
+func TestInitToAWSLagos(t *testing.T) {
+	src := "postgresql://app@db1:5432/shop"
+	for _, ready := range []bool{true, false} {
+		f := &fakes{listening: pgListening, dbReply: map[string]string{"psql": pgOut}, lagosReady: ready}
+		out, err := run(t, f, &sessions.Choice{Kind: "database"}, src+"\n1\n4\nlagos1\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.lagosRuns != 1 || strings.Contains(f.yaml, `host: "lagos1"`) != ready || strings.Contains(out, "then start again") == ready {
+			t.Errorf("database, ready %v: runs %d\n%s\n%s", ready, f.lagosRuns, f.yaml, out)
+		}
+		f = &fakes{lagosReady: ready}
+		out, err = run(t, f, &sessions.Choice{Kind: "server"}, "web1\n1\n3\nlagos1 lagos2\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.lagosRuns != 1 || strings.Contains(f.yaml, `host: "lagos1 lagos2"`) != ready {
+			t.Errorf("servers, ready %v: runs %d\n%s\n%s", ready, f.lagosRuns, f.yaml, out)
+		}
+	}
+	// The other destinations never touch AWS.
+	f := &fakes{listening: pgListening, dbReply: map[string]string{"psql": pgOut}}
+	if _, err := run(t, f, &sessions.Choice{Kind: "database"}, src+"\n1\n3\nvm9\n"); err != nil || f.lagosRuns != 0 {
+		t.Errorf("err %v, runs %d", err, f.lagosRuns)
 	}
 }

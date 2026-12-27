@@ -16,6 +16,14 @@
   `sslmode=verify-full&sslrootcert=` in the source address for `init`. The
   destination's database tries the connection before anything is changed on
   the source, and the move stops there when it is refused.
+- `komolos-agent --ready aws-lagos` looks at an AWS account and says whether it
+  can run servers in Lagos: signed in, Cape Town and Lagos turned on, server
+  sizes, the account's CPU limit, and a network there that reaches the
+  outside. For whatever is missing it gives the exact command, naming the
+  login that was checked. It runs only AWS commands that read. The guided flow
+  offers AWS Lagos as a destination and runs the same check first.
+- The Linux and macOS install line now also works in Git Bash on Windows. It
+  used to stop and print a PowerShell command, which Git Bash cannot run.
 - `komolos-agent --precheck postgres` reads a source database, and the
   destination server when there is one, and lists what would stop a live move,
   what to do during it, what it would leave behind and what is worth knowing.

@@ -17,6 +17,7 @@
 //	komolos-agent --reads ssh --targets hosts.txt      # show the exact commands, run nothing
 //	komolos-agent --collect ssh --targets hosts.txt    # Linux servers over SSH
 //	komolos-agent --print-wrapper > komolos-discover   # script for target servers
+//	komolos-agent --ready aws-lagos                    # is this AWS account set up for Lagos
 //	komolos-agent --precheck postgres                  # what a move would trip on or leave behind
 //	komolos-agent --connect postgres                   # set up and test the source database's connection
 //	komolos-agent --plan k8s --from eks-prod --to lagos -n shop
@@ -69,6 +70,9 @@ Run one stage directly, for scripts and CI:
                                                 inventory Linux servers, read-only
   komolos-agent --reads ssh (--targets FILE | --host ...)
                                                 show the exact ssh commands; runs nothing
+  komolos-agent --ready aws-lagos [--profile NAME]
+                                                can your AWS account run servers in Lagos, and what
+                                                to turn on first; only reads
   komolos-agent --precheck postgres [ADDRESS] [--to ADDRESS]
                                                 before a move: what would stop it, what it would leave
                                                 behind; only reads
@@ -120,6 +124,13 @@ func splitMode(args []string) (mode, target string, rest []string, err error) {
 		default:
 			return "", "", nil, fmt.Errorf("--%s needs a target: ssh", mode)
 		}
+	case "ready":
+		if !hasValue && len(rest) > 0 {
+			target, rest = rest[0], rest[1:]
+		}
+		if target != "aws-lagos" {
+			return "", "", nil, fmt.Errorf("--%s needs a target: aws-lagos", mode)
+		}
 	case "connect", "precheck":
 		if !hasValue && len(rest) > 0 {
 			target, rest = rest[0], rest[1:]
@@ -157,6 +168,8 @@ func main() {
 		err = runMigrate(ctx, rest, true, os.Stdin)
 	case "migrate":
 		err = runMigrate(ctx, rest, false, os.Stdin)
+	case "ready":
+		err = runReady(ctx, rest)
 	case "precheck":
 		err = runPrecheck(ctx, rest)
 	case "connect":

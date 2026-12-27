@@ -39,9 +39,11 @@ type stages struct {
 	apps func(ctx context.Context, kubeconfig, cluster string) (apps []k8s.App, hidden int, err error)
 	// databases reads the databases the server inventory found.
 	databases func(inventoryPath string) []hostDatabase
-	exists    func(path string) bool
-	dial      dbcheck.Dial
-	db        dbcheck.Env
+	// lagos checks that an AWS account can run servers in Lagos; only reads.
+	lagos  func(ctx context.Context, t term, dir string) (ready bool, err error)
+	exists func(path string) bool
+	dial   dbcheck.Dial
+	db     dbcheck.Env
 	// save writes one part of the move to dir/komolos.yaml.
 	save func(dir string, p *workspace.Part) error
 }
@@ -55,6 +57,13 @@ var realStages = stages{
 		return k8s.ListApps(ctx, k8s.Kubectl{Kubeconfig: kubeconfig, Context: cluster})
 	},
 	databases: serverDatabases,
+	lagos: func(ctx context.Context, t term, dir string) (bool, error) {
+		l := &lagosFlow{ctx: ctx, t: t, env: sessions.SystemEnv(), dir: dir, ask: true}
+		if c, ok := t.(interface{ Closed() bool }); ok {
+			l.closed = c.Closed
+		}
+		return l.run()
+	},
 	exists: func(p string) bool {
 		st, err := os.Stat(p)
 		return err == nil && !st.IsDir()
@@ -223,6 +232,20 @@ func (f *flow) next(c *sessions.Choice) error {
 	return f.stop(sessions.Info(c.Session.Provider).Name + " accounts can't be picked in this version yet.")
 }
 
+// awsLagos checks the account before a server there is asked for. When it is
+// not ready the flow ends, with what to do on the screen and in the report.
+func (f *flow) awsLagos() (bool, error) {
+	ready, err := f.lagos(f.ctx, f.t, f.dir)
+	if err != nil {
+		return false, err
+	}
+	if !ready {
+		return false, f.stop("Do what is marked above, then start again.")
+	}
+	f.t.Text("Start the server in Lagos from the AWS console, then give its address here. Komolos cannot start it for you yet.")
+	return true, nil
+}
+
 func (f *flow) kubeContexts(except string) []sessions.Session {
 	var out []sessions.Session
 	if f.report != nil {
@@ -258,6 +281,7 @@ func (f *flow) cluster(src string) error {
 	if len(dests) == 0 {
 		f.t.Blank()
 		f.t.Note(ui.Warn, src+" is the only Kubernetes context here. Add the destination cluster to your kubeconfig, then run komolos-agent init again.")
+		f.t.Text("Going to AWS Lagos? komolos-agent --ready aws-lagos checks your account first.")
 		f.t.Blank()
 		return nil
 	}
@@ -467,10 +491,17 @@ func (f *flow) servers() error {
 	f.showDatabases(dbs)
 
 	f.t.Section("Destination")
-	switch f.pick("Move to?", "1 or 2",
+	to := f.pick("Move to?", "1, 2 or 3",
 		opt("Servers (VMs)", "onshore machines you name"),
-		opt("A Kubernetes namespace", "on a cluster in your kubeconfig")) {
-	case 1:
+		opt("A Kubernetes namespace", "on a cluster in your kubeconfig"),
+		opt("Servers in AWS Lagos", "checks that your AWS account is ready first"))
+	if to == 3 {
+		if ok, err := f.awsLagos(); err != nil || !ok {
+			return err
+		}
+	}
+	switch to {
+	case 1, 3:
 		h := f.ask("Which machines?", "hosts separated by spaces")
 		if h == "" {
 			return f.stop("No destination given.")
@@ -663,10 +694,17 @@ func (f *flow) database(prefill string) error {
 	next := dbcheck.NotBuilt(src.Target.Engine)
 	canRun, createDB := false, false
 	var dst dbcheck.Side
-	switch f.pick("Move to?", "1, 2 or 3",
+	to := f.pick("Move to?", "1, 2, 3 or 4",
 		opt("Another database", "a server you point at; it copies straight from the source"),
 		opt("A Kubernetes namespace", "a new database on a cluster in your kubeconfig"),
-		opt("A server (VM)", "a new database on a machine you name")) {
+		opt("A server (VM)", "a new database on a machine you name"),
+		opt("A server in AWS Lagos", "checks that your AWS account is ready first"))
+	if to == 4 {
+		if ok, err := f.awsLagos(); err != nil || !ok {
+			return err
+		}
+	}
+	switch to {
 	case 1:
 		a := f.ask("Where is the destination database?", "host[:port] or a connection string")
 		if a == "" {
@@ -704,7 +742,7 @@ func (f *flow) database(prefill string) error {
 		checks = append(dbcheck.SourceChecks(src), dbcheck.PathCheck(src))
 		plan = append([]dbcheck.Step{{Where: "destination", Text: "Start " + label + " for the move."}}, dbcheck.DatabasePlanTo(src, label, wholeServer)...)
 		next = "Starting the destination database is not in this build yet. " + next
-	case 3:
+	case 3, 4:
 		h := f.ask("Which machine?", "[user@]host")
 		if h == "" {
 			return f.stop("No destination given.")
