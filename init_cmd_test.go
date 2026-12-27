@@ -231,7 +231,7 @@ func TestInitKubernetesStopsWithoutAnswers(t *testing.T) {
 	for _, input := range []string{"", "shop\n9\n", "shop\n\n"} {
 		f := &fakes{}
 		out, err := run(t, f, kubeChoice(), input)
-		if err != nil || len(f.migrated) != 0 || !strings.Contains(out, "What was chosen so far is in move/komolos.yaml") {
+		if err != nil || len(f.migrated) != 0 || !strings.Contains(out, "What was chosen so far is in "+filepath.FromSlash("move/komolos.yaml")) {
 			t.Errorf("input %q: migrated %v, err %v\n%s", input, f.migrated, err, out)
 		}
 	}
@@ -264,7 +264,7 @@ func TestInitServersEverythingToVMs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(f.collected) != 1 || strings.Join(f.collected[0], " ") != "--targets "+hosts+" -o move/inventory-ssh.json" {
+	if len(f.collected) != 1 || strings.Join(f.collected[0], " ") != "--targets "+hosts+" -o "+filepath.FromSlash("move/inventory-ssh.json") {
 		t.Errorf("collect args %v", f.collected)
 	}
 	if strings.Join(f.stages, ",") != "choose-source,scope,destination,plan" {
@@ -286,7 +286,7 @@ func TestInitServersOneHostToNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(f.collected) != 1 || strings.Join(f.collected[0], " ") != "--host root@db1:2222 -o move/inventory-ssh.json" {
+	if len(f.collected) != 1 || strings.Join(f.collected[0], " ") != "--host root@db1:2222 -o "+filepath.FromSlash("move/inventory-ssh.json") {
 		t.Errorf("collect args %v", f.collected)
 	}
 	if !strings.Contains(f.yaml, `kind: "host"`) || !strings.Contains(f.yaml, `context: "eks-prod"`) || !strings.Contains(f.yaml, `namespace: "apps"`) {
@@ -368,7 +368,7 @@ func TestInitDatabaseOnAServer(t *testing.T) {
 	}
 	// The read-only inventory runs on that server to find its databases;
 	// it found none here, so the address is asked with the host filled in.
-	if len(f.collected) != 1 || strings.Join(f.collected[0], " ") != "--host admin@web1 -o move/inventory-ssh.json" {
+	if len(f.collected) != 1 || strings.Join(f.collected[0], " ") != "--host admin@web1 -o "+filepath.FromSlash("move/inventory-ssh.json") {
 		t.Errorf("collect args %v", f.collected)
 	}
 	if !strings.Contains(out, "No database found on web1") {
@@ -429,7 +429,7 @@ func TestInitServersListDatabasesAsChecks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(f.invPaths, ",") != "move/inventory-ssh.json" {
+	if strings.Join(f.invPaths, ",") != filepath.FromSlash("move/inventory-ssh.json") {
 		t.Errorf("inventory read from %v", f.invPaths)
 	}
 	if strings.Join(f.stages, ",") != "choose-source,scope,destination,checks,plan" {

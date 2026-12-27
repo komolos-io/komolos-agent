@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -346,8 +347,9 @@ func TestMigrateEndToEndWithFakeKubectl(t *testing.T) {
 		}
 	}
 
-	// The bundle on disk is private: it contains secrets.
-	if fi, err := os.Stat(filepath.Join(cfg.OutDir, "manifests.json")); err != nil || fi.Mode().Perm() != 0o600 {
+	// The bundle on disk is private: it contains secrets. Windows has no such
+	// modes; there a file gets the permissions of the folder it is in.
+	if fi, err := os.Stat(filepath.Join(cfg.OutDir, "manifests.json")); err != nil || runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Errorf("manifests.json mode: %v %v", fi, err)
 	}
 

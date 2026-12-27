@@ -191,6 +191,9 @@ func fakeSSH(t *testing.T, behaviour string) string {
 }
 
 func TestCollectEndToEndWithRealWrapper(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the wrapper reads a Linux server")
+	}
 	cfg := Config{SSHBinary: fakeSSH(t, "wrapper"), DefaultUser: "komolos-discovery"}
 	hosts, _ := Collect(context.Background(), cfg, []Target{{Host: "localhost"}}, nil)
 	h := hosts[0]
