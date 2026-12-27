@@ -16,6 +16,7 @@ import (
 
 	"github.com/komolos-io/komolos-agent/internal/dbcheck"
 	"github.com/komolos-io/komolos-agent/internal/pglive"
+	"github.com/komolos-io/komolos-agent/internal/setup"
 	"github.com/komolos-io/komolos-agent/internal/ui"
 	"github.com/komolos-io/komolos-agent/internal/workspace"
 )
@@ -139,6 +140,13 @@ func (f *flow) runPostgres(src, dst dbcheck.Side, createDB bool) error {
 		f.t.Note(ui.Fail, err.Error())
 		return f.stop("The copy was not started. Nothing was changed.")
 	}
+	opts := connOptions(src.Target)
+	if link := (setup.Link{Mode: src.Target.Params["sslmode"], CA: src.Target.Params["sslrootcert"]}); link.Checks() {
+		var ok bool
+		if host, port, opts, ok = f.checkSource(src, dst, createDB, host, port, link); !ok {
+			return f.stop("The copy was not started. Nothing was changed.")
+		}
+	}
 	endpoint := net.JoinHostPort(host, strconv.Itoa(port))
 
 	id, owner := newRunID(), runOwner()
@@ -190,7 +198,7 @@ func (f *flow) runPostgres(src, dst dbcheck.Side, createDB bool) error {
 
 	c := &pglive.Copy{Source: srcConn, Dest: dstConn, Name: src.Target.String(), Database: db,
 		Endpoint:    func(context.Context) (string, int, error) { return host, port, nil },
-		ConnOptions: connOptions(src.Target), Out: f.t,
+		ConnOptions: opts, Out: f.t,
 		Lease: id + " by " + owner + " since " + started.Format("2006-01-02T15:04:05Z")}
 
 	l := f.t.Start("Source", "reading what the copy needs, read-only")

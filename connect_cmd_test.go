@@ -84,7 +84,8 @@ func TestConnectFixesOneValueAtATime(t *testing.T) {
 	s := out.String()
 	for _, want := range []string{"[admin, $PGUSER]", "is for db1.shop.internal, not 10.20.0.5", "Type the password again",
 		"set, in memory only", "Every check passed from db2", "--db-endpoint db1.shop.internal:5432",
-		"postgresql://admin@db1.shop.internal:5432/shop?sslmode=require", "does not check the certificate yet"} {
+		"--db-encryption verify-full --db-ca FILE",
+		"postgresql://admin@db1.shop.internal:5432/shop?sslmode=verify-full&sslrootcert=/etc/ca.crt"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in\n%s", want, s)
 		}

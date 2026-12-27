@@ -56,12 +56,18 @@ func runMigrate(ctx context.Context, args []string, plan bool, stdin io.Reader) 
 	overwrite := fs.Bool("overwrite", false, "replace objects that already exist on the destination")
 	yes := fs.Bool("yes", false, "do not ask for confirmation (also cuts a database over without asking)")
 	dbEndpoint := fs.String("db-endpoint", "", "host:port where the destination reaches the source database (default: a temporary NodePort service on the source)")
+	dbEncryption := fs.String("db-encryption", "", "how the destination connects to the source database: verify-full (certificate and name checked), verify-ca (certificate checked) or require (encrypted only). Default: encrypted when the source offers it, nothing checked")
+	dbCA := fs.String("db-ca", "", "CA certificate file on this machine that signed the source database's certificate, or system; put in the destination pod for the copy. Alone it means verify-full")
 	out := fs.String("o", "", "folder for manifests.json and report.json (default: komolos-migration-<namespace>-<time>)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *from == "" || *to == "" || *ns == "" {
 		return errors.New("--from, --to and -n are required")
+	}
+	link, err := k8s.NewDBLink(*dbEncryption, *dbCA, *dbEndpoint)
+	if err != nil {
+		return err
 	}
 	if _, err := exec.LookPath(*kubectl); err != nil {
 		return fmt.Errorf("%s not found: install kubectl (https://kubernetes.io/docs/tasks/tools/)", *kubectl)
@@ -79,6 +85,7 @@ func runMigrate(ctx context.Context, args []string, plan bool, stdin io.Reader) 
 		HelperImage: *helper, Wait: *wait, SkipData: *skipData, Overwrite: *overwrite, OutDir: dir, UI: u,
 		CopyDatabaseVolumes: *copyDB,
 		DBEndpoint:          *dbEndpoint,
+		DBLink:              link,
 	}
 	reader := bufio.NewReader(stdin)
 	if !*yes {

@@ -436,10 +436,31 @@ that passed every check is offered for a move, as
   screen or the report (`komolos-connection-HOST-DATABASE.json`).
 - **SSH** uses your own keys and `known_hosts`, asks for no password and
   accepts no new host key. It carries the test's commands and answers only.
-- **Limits.** The moves do not take the certificate setting yet: `init` passes
-  on `sslmode` only, and `--migrate k8s` encrypts when the server offers it.
-  Nothing can be run on a managed destination, so test from a machine in its
-  network. PostgreSQL only for now.
+- **Limits.** Nothing can be run on a managed destination, so test from a
+  machine in its network. PostgreSQL only for now.
+
+### Checking the source's certificate during a move
+
+Off unless you ask for it. Without it a copy connects as before: encrypted
+when the source offers it, with nobody checking who answers. With it, the
+destination's database refuses any server that cannot prove it is yours.
+
+- **Kubernetes:** `--db-encryption verify-full --db-ca FILE` with
+  `--db-endpoint NAME:PORT`, where NAME is on the source's certificate. FILE is
+  the CA certificate on this machine; only its certificates are read, and it
+  is put in the destination database's data directory for the copy and removed
+  after it. `verify-ca` skips the name, for the temporary NodePort's address;
+  `require` only encrypts. `--db-ca system` uses the image's own authorities.
+- **Servers:** give `init` the source with
+  `?sslmode=verify-full&sslrootcert=FILE`. FILE is read on this machine; `init`
+  then asks where the certificate is on the destination server.
+
+Before anything is changed on the source, the destination's own database tries
+the connection, as the copy's login with a made-up password and in a
+transaction that is rolled back. A wrong authority, an expired certificate,
+another name, a CA file the database cannot read or a missing `pg_hba.conf`
+line stops the move there, with the fix. It leaves one failed login in the
+source's log.
 
 ## SSH mode (Linux servers anywhere)
 

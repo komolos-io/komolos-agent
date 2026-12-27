@@ -20,6 +20,8 @@ port = {
 
 if args[0] == "exec":
     cmd = args[args.index("--") + 1:]
+    if cmd[0] in ("sh", "rm"):  # the CA certificate, put in and taken out of the destination
+        os.execvp(cmd[0], cmd)
     os.execvp(cmd[0], [cmd[0], "-h", "127.0.0.1", "-p", port] + cmd[1:])
 if args[0] == "apply":
     sys.stdin.read()

@@ -40,11 +40,19 @@ func TestRealServer(t *testing.T) {
 	if r := run(t, c, Local{}); !r.Passed {
 		t.Fatalf("%+v", r.Checks)
 	}
-	for want, change := range map[string]func(*Conn){
+	faults := map[string]func(*Conn){
 		CheckPort:  func(c *Conn) { c.Port = 1 },
 		CheckTLS:   func(c *Conn) { c.TLS = TLSRequire },
 		CheckLogin: func(c *Conn) { c.SetPassword("not it") },
-	} {
+	}
+	if on, err := (Local{}).PSQL(context.Background(), c.connString("16"), pw, "SHOW ssl;\n"); err != nil {
+		t.Fatal(err)
+	} else if on == "on" {
+		// This server offers encryption, so the fault is a CA file that is
+		// not there.
+		faults[CheckTLS] = func(c *Conn) { c.TLS, c.CA = TLSCA, "/nowhere/ca.crt" }
+	}
+	for want, change := range faults {
 		bad := c
 		change(&bad)
 		r := run(t, bad, Local{})

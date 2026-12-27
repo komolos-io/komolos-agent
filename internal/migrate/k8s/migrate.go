@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/komolos-io/komolos-agent/internal/dbdetect"
+	"github.com/komolos-io/komolos-agent/internal/setup"
 	"github.com/komolos-io/komolos-agent/internal/ui"
 )
 
@@ -38,6 +39,9 @@ type Config struct {
 	// DBEndpoint is host:port where the destination reaches the source
 	// database. Empty: a temporary NodePort Service on the source is used.
 	DBEndpoint string
+	// DBLink asks for the copy's connection to the source database to be
+	// encrypted and its certificate checked. Off unless set.
+	DBLink DBLink
 	// ConfirmCutover asks before writes are paused. Nil means cut over
 	// without asking (--yes).
 	ConfirmCutover func(*Database) bool
@@ -208,6 +212,14 @@ func Build(ctx context.Context, c *Config) (*Plan, error) {
 				}
 			}
 			p.Volumes = kept
+		}
+		if c.DBLink.On() {
+			for i := range dbs {
+				dbs[i].Encryption = c.DBLink.Mode
+			}
+			if len(dbs) == 0 {
+				p.Report.Warnings = append(p.Report.Warnings, Warning{Kind: "Database", Name: "--db-encryption", Message: "no PostgreSQL database is copied live in this namespace, so there is no connection to protect"})
+			}
 		}
 		p.Databases = dbs
 		if len(dbs) > 0 {
@@ -824,6 +836,9 @@ func (p *Plan) Summary(u *ui.UI) {
 	for _, d := range p.Databases {
 		u.Row(ui.Item, "Live copy", fmt.Sprintf("%s  ·  PostgreSQL  ·  %s", d.Workload, ui.Bytes(d.SourceBytes)))
 		u.Line("", u.Muted("copied while it keeps taking writes, then a short pause to switch over"))
+		if d.Encryption != "" {
+			u.Line("", u.Muted(setup.Link{Mode: d.Encryption}.String()))
+		}
 	}
 	if w := p.writers(); len(w) > 0 {
 		var names []string

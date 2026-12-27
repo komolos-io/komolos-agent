@@ -28,6 +28,7 @@ import (
 
 	"github.com/komolos-io/komolos-agent/internal/dbdetect"
 	"github.com/komolos-io/komolos-agent/internal/pglive"
+	"github.com/komolos-io/komolos-agent/internal/setup"
 	"github.com/komolos-io/komolos-agent/internal/ui"
 )
 
@@ -60,6 +61,8 @@ type Database struct {
 	pglive.Result
 	ScaledDown []Scaled `json:"source_scaled_down,omitempty"`
 	Error      string   `json:"error,omitempty"`
+	// Encryption is what the run asked of the copy's connection (Config.DBLink).
+	Encryption string `json:"encryption,omitempty"`
 
 	copy *pglive.Copy
 }
@@ -304,6 +307,9 @@ func (c *Config) liveCopy(db *Database) *pglive.Copy {
 		Poll:     c.PollInterval,
 		Out:      pglive.ToUI(c.ui()),
 	}
+	if c.DBLink.On() {
+		c.addLink(db)
+	}
 	return db.copy
 }
 
@@ -422,6 +428,9 @@ func (c *Config) cleanupSource(db *Database) {
 	if err := c.liveCopy(db).Cleanup(); err != nil {
 		c.ui().Row(ui.Warn, "Source", err.Error())
 	}
+	if c.DBLink.On() {
+		c.removeCA(db)
+	}
 	if c.DBEndpoint == "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
@@ -435,7 +444,11 @@ func (c *Config) syncDatabase(ctx context.Context, db *Database, u *ui.UI) error
 	cp := c.liveCopy(db)
 	cp.Out = pglive.ToUI(u)
 	defer db.result()
-	return cp.Sync(ctx)
+	err := cp.Sync(ctx)
+	if err == nil && c.DBLink.On() {
+		u.Row(ui.OK, "Encryption", setup.Link{Mode: c.DBLink.Mode}.String())
+	}
+	return err
 }
 
 // cutover pauses writes by scaling the source's other workloads to zero,

@@ -52,6 +52,7 @@ var (
 	reHBARej   = regexp.MustCompile(`pg_hba\.conf rejects (?:replication )?connection for host "([^"]*)"`)
 	reCertName = regexp.MustCompile(`server certificate for "([^"]*)"(?: \(and \d+ other names?\))? does not match host name`)
 	reCAFile   = regexp.MustCompile(`root certificate file "([^"]*)" does not exist`)
+	reCARead   = regexp.MustCompile(`could not read root certificate file "([^"]*)"`)
 	reNoRole   = regexp.MustCompile(`role "([^"]*)" does not exist`)
 	reNoDB     = regexp.MustCompile(`database "([^"]*)" does not exist`)
 	reReached  = regexp.MustCompile(`at "[^"]*" \(([0-9a-fA-F.:]+)\)`)
@@ -106,12 +107,19 @@ func readLine(c Conn, f Facts, place, l string) fault {
 	case reCAFile.MatchString(l):
 		p := reCAFile.FindStringSubmatch(l)[1]
 		if p == "system" {
-			return fault{check: CheckTLS, what: "psql " + f.Client + " on " + place + " cannot use the system's certificates", side: SideDest, fix: []string{
+			client := "psql " + f.Client
+			if f.Client == "" {
+				client = "PostgreSQL"
+			}
+			return fault{check: CheckTLS, what: client + " on " + place + " cannot use the system's certificates", side: SideDest, fix: []string{
 				"That needs PostgreSQL client 16 or later. Give the path of the CA certificate file instead."}}
 		}
 		return fault{check: CheckTLS, what: "there is no CA certificate at " + p + " on " + place, side: SideDest, fix: []string{
 			"Copy the CA certificate to that path on " + place + ", or give the path where it is.",
-			"It has to be on the machine that connects, not on this one."}}
+			"It has to be on the machine that connects, where the database's own user (postgres) can read it."}}
+	case reCARead.MatchString(l):
+		return fault{check: CheckTLS, what: "the database on " + place + " cannot read " + reCARead.FindStringSubmatch(l)[1], side: SideDest, fix: []string{
+			"PostgreSQL runs as its own user there. Put the file where that user can read it, for example /etc/ssl/certs, with chmod 644. A CA certificate is not a secret."}}
 	case reCertName.MatchString(l):
 		n := reCertName.FindStringSubmatch(l)[1]
 		return fault{check: CheckTLS, what: "the server's certificate is for " + n + ", not " + c.Host, side: SideYou, fix: []string{

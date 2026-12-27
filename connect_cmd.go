@@ -697,27 +697,37 @@ func (c *connectFlow) ready(r *setup.Report) {
 	}
 	c.t.Blank()
 	c.t.Text("Use this address in the move:")
-	c.t.Line("Kubernetes", "--migrate k8s ... --db-endpoint "+c.conn.Address())
+	c.kubernetesMove()
 	if c.pod == "" {
 		c.serverMove()
-	}
-	if c.checksCertificate() {
-		c.t.Blank()
-		c.t.Note(ui.Warn, "The move itself encrypts but does not check the certificate yet; this test did.")
 	}
 	c.t.Blank()
 	c.save(r)
 	c.t.Blank()
 }
 
+// kubernetesMove shows the options that make --migrate k8s connect the way
+// this test did.
+func (c *connectFlow) kubernetesMove() {
+	c.t.Line("Kubernetes", "--migrate k8s ... --db-endpoint "+c.conn.Address())
+	switch {
+	case c.conn.CA == setup.SystemCA && c.checksCertificate():
+		c.t.Line("", "  --db-encryption "+c.conn.TLS+" --db-ca system")
+	case c.checksCertificate():
+		c.t.Line("", "  --db-encryption "+c.conn.TLS+" --db-ca FILE")
+		c.t.Line("", "FILE is the same CA certificate, on this machine.")
+	case c.conn.TLS == setup.TLSRequire:
+		c.t.Line("", "  --db-encryption require")
+	}
+}
+
 // serverMove shows the address to give init, and whether init can use it
 // from this machine: a server move reads the schema through it.
 func (c *connectFlow) serverMove() {
-	mode := c.conn.TLS
+	u := url.URL{Scheme: "postgresql", User: url.User(c.conn.User), Host: c.conn.Address(), Path: "/" + c.conn.Database, RawQuery: "sslmode=" + c.conn.TLS}
 	if c.checksCertificate() {
-		mode = setup.TLSRequire
+		u.RawQuery += "&sslrootcert=" + strings.ReplaceAll(url.QueryEscape(c.conn.CA), "%2F", "/")
 	}
-	u := url.URL{Scheme: "postgresql", User: url.User(c.conn.User), Host: c.conn.Address(), Path: "/" + c.conn.Database, RawQuery: "sslmode=" + mode}
 	c.t.Line("Servers", "init, then this source: "+u.String())
 	if !c.place.Here() && !c.reachable() {
 		c.t.Line("", "This machine cannot reach the source itself, and init needs to:")

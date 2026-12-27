@@ -11,6 +11,11 @@
   replies, delay and, if asked, speed. It stops at the first failure with what
   to change and on which side, and tests again after each fix. It changes
   nothing on either side, and no existing command changes.
+- A live PostgreSQL copy can check the source's certificate, off unless asked:
+  `--db-encryption` and `--db-ca` for `--migrate k8s`, and
+  `sslmode=verify-full&sslrootcert=` in the source address for `init`. The
+  destination's database tries the connection before anything is changed on
+  the source, and the move stops there when it is refused.
 - `komolos-agent init [DIR]` (also plain `komolos-agent`) starts a move: it
   opens the workspace `DIR/komolos.yaml`, shows Choose source, then asks the
   scope and the destination, runs read-only checks and shows the plan, saving
