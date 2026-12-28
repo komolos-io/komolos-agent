@@ -1,7 +1,7 @@
 name: ci
 on:
   push:
-    branches: [main, "release/**"]
+    branches: [main, "release/**", "fix/**"]
   pull_request:
 permissions:
   contents: read
@@ -9,8 +9,8 @@ jobs:
   go:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
         with: { go-version-file: go.mod }
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
@@ -18,43 +18,35 @@ jobs:
       # stand-in kubectl hundreds of times.
       - run: go test -race ./...
         env: { GORACE: atexit_sleep_ms=0 }
-      - run: shellcheck komolos-discover.sh install.sh
-  # The machines people run it on. Compiling for them is not enough.
-  machines:
-    strategy:
-      fail-fast: false
-      matrix: { os: [windows-latest, macos-latest] }
-    runs-on: ${{ matrix.os }}
+      - run: shellcheck komolos-discover.sh install.sh .github/smoke.sh
+  # Compiling for Windows is not enough. Macs are in mac.yml.
+  windows:
+    runs-on: windows-latest
     defaults:
       run: { shell: bash }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
         with: { go-version-file: go.mod }
       - run: go test ./...
       - name: several windows saving one move, over and over
         run: go test -count=25 -run 'TestUpdate|TestLock' ./internal/workspace
       - name: the program itself starts
-        run: |
-          go build -o komolos-agent.exe .
-          ./komolos-agent.exe --version
-          ./komolos-agent.exe --help
-          mkdir move && ./komolos-agent.exe init move --json
-          code=0; ./komolos-agent.exe --ready aws-lagos --no-input || code=$?
-          test "$code" = 3
+        run: sh .github/smoke.sh
   # Everything a release does, except signing and publishing.
   release-dry-run:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with: { fetch-depth: 0 }
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with: { go-version-file: go.mod }
-      - uses: goreleaser/goreleaser-action@v6
+      - uses: anchore/sbom-action/download-syft@v0
+      - uses: goreleaser/goreleaser-action@v7
         with:
           version: "~> v2"
-          args: release --snapshot --clean --skip=sign,sbom
+          args: release --snapshot --clean --skip=sign
       - run: |
           git diff --exit-code go.mod go.sum
-          ls dist/*.tar.gz dist/*.zip dist/checksums.txt
+          ls dist/*.tar.gz dist/*.zip dist/*.sbom.json dist/checksums.txt
           mkdir t && tar -xzf dist/komolos-agent_linux_amd64.tar.gz -C t && t/komolos-agent --version

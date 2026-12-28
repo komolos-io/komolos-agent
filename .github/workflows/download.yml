@@ -8,7 +8,7 @@ on:
     types: [completed]
   workflow_dispatch:
   push:
-    branches: ["feat/**"]
+    branches: ["feat/**", "fix/**"]
     paths: [".github/workflows/download.yml"]
 permissions:
   contents: read
@@ -31,8 +31,7 @@ jobs:
         include:
           - { os: ubuntu-latest, name: Linux x64 }
           - { os: ubuntu-24.04-arm, name: Linux ARM64 }
-          - { os: macos-latest, name: Mac Apple silicon }
-          - { os: macos-15-intel, name: Mac Intel }
+          - { os: macos-latest, name: Mac }
           - { os: windows-latest, name: Windows Git Bash }
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
@@ -48,6 +47,18 @@ jobs:
           got=$("$bin" --version); echo "installed: $got"
           case "$got" in *"$WANT"*) ;; *) echo "expected $WANT"; exit 1 ;; esac
           "$bin" --help > help.txt && head -3 help.txt
+      # Intel Macs are too scarce at GitHub to wait for. Apple's Rosetta runs the same file.
+      - name: the file for Intel Macs starts too
+        if: runner.os == 'macOS'
+        env: { WANT: "${{ needs.latest.outputs.version }}" }
+        run: |
+          mkdir intel && cd intel
+          base=https://github.com/komolos-io/komolos-agent/releases/latest/download
+          curl -fsSLO "$base/komolos-agent_darwin_amd64.tar.gz" && curl -fsSLO "$base/checksums.txt"
+          grep ' komolos-agent_darwin_amd64.tar.gz$' checksums.txt | shasum -a 256 -c -
+          tar -xzf komolos-agent_darwin_amd64.tar.gz && file komolos-agent | grep x86_64
+          got=$(arch -x86_64 ./komolos-agent --version); echo "installed: $got (Intel)"
+          case "$got" in *"$WANT"*) ;; *) echo "expected $WANT"; exit 1 ;; esac
   powershell:
     needs: latest
     name: Windows PowerShell

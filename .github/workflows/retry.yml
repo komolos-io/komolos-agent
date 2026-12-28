@@ -1,0 +1,38 @@
+name: retry
+# Runs a job again when GitHub had no machine for it. A job that started and
+# then failed, or that a person cancelled, is left as it is.
+on:
+  workflow_run:
+    workflows: [mac, download, install]
+    types: [completed]
+permissions:
+  actions: write
+  checks: read
+concurrency:
+  group: retry-${{ github.event.workflow_run.id }}
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: repos/${{ github.repository }}
+      RUN: ${{ github.event.workflow_run.id }}
+    steps:
+      - shell: bash
+        run: |
+          for try in 1 2 3 4 5; do
+            lost=""
+            for job in $(gh api "$REPO/actions/runs/$RUN/jobs?filter=latest&per_page=100" \
+                --jq '.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | .id'); do
+              if gh api "$REPO/check-runs/$job/annotations" --jq '.[].message' | grep -q 'not acquired by Runner'; then lost=$job; break; fi
+            done
+            if [ -z "$lost" ]; then echo "No job is without a machine."; exit 0; fi
+            attempt=$(gh api "$REPO/actions/runs/$RUN" --jq .run_attempt)
+            echo "Try $try: job $lost never got a machine. Running it again."
+            gh api -X POST "$REPO/actions/jobs/$lost/rerun" >/dev/null
+            until gh api "$REPO/actions/runs/$RUN" --jq "select(.run_attempt > $attempt and .status == \"completed\") | .id" | grep -q .; do sleep 30; done
+          done
+          echo "Still no machine after 5 tries."
+          exit 1

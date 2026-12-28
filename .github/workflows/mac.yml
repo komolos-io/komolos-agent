@@ -1,0 +1,20 @@
+name: mac
+# The tests on a real Mac. On its own because GitHub is often short of Macs: a
+# job that gets none within 15 minutes is dropped, which says nothing about
+# the code. retry.yml asks again.
+on:
+  push:
+    branches: [main, "release/**", "fix/**"]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with: { go-version-file: go.mod }
+      - run: go test ./...
+      - run: go test -count=25 -run 'TestUpdate|TestLock' ./internal/workspace
+      - name: the program itself starts
+        run: sh .github/smoke.sh

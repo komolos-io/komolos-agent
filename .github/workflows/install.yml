@@ -2,7 +2,7 @@ name: install
 # Runs the installers the way people do, on real machines of each kind.
 on:
   push:
-    branches: [main, "feat/**"]
+    branches: [main, "feat/**", "fix/**"]
     paths: ["install.sh", "install.ps1", ".github/workflows/install.yml"]
 permissions:
   contents: read
@@ -12,7 +12,7 @@ jobs:
       matrix: { os: [ubuntu-latest, macos-latest] }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: cat install.sh | sh && "$HOME/.local/bin/komolos-agent" --version
   git-bash:
     runs-on: windows-latest
@@ -21,7 +21,7 @@ jobs:
     env:
       KOMOLOS_INSTALL_PS1: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/install.ps1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: uname -s; command -v irm || echo "no irm here, as on any Git Bash"
       - name: curl | sh, as the docs say
         run: cat install.sh | sh
@@ -38,7 +38,7 @@ jobs:
   powershell:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       # New Windows machines refuse to run script files. The one-line install must still work.
       - name: Windows PowerShell with the default policy
         shell: cmd
