@@ -4,9 +4,13 @@ name: mac
 # the code. retry.yml asks again.
 on:
   push:
-    branches: [main, "release/**", "fix/**"]
+    branches: [main, "release/**"]
 permissions:
   contents: read
+# Only the newest commit needs a Mac.
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   mac:
     runs-on: macos-latest
