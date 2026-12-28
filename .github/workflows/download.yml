@@ -1,0 +1,62 @@
+name: download
+# Installs the published version with the lines on komolos.pages.dev, on real
+# machines, and checks that it is the latest release and starts. Runs after
+# every release.
+on:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  workflow_dispatch:
+  push:
+    branches: ["feat/**"]
+    paths: [".github/workflows/download.yml"]
+permissions:
+  contents: read
+jobs:
+  latest:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    outputs: { version: "${{ steps.v.outputs.version }}" }
+    steps:
+      - id: v
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          v=$(gh api repos/${{ github.repository }}/releases/latest --jq .tag_name)
+          echo "latest release: $v"; echo "version=${v#v}" >> "$GITHUB_OUTPUT"
+  curl:
+    needs: latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, name: Linux x64 }
+          - { os: ubuntu-24.04-arm, name: Linux ARM64 }
+          - { os: macos-latest, name: Mac Apple silicon }
+          - { os: macos-15-intel, name: Mac Intel }
+          - { os: windows-latest, name: Windows Git Bash }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run: { shell: bash }
+    steps:
+      - run: curl -fsSL https://raw.githubusercontent.com/komolos-io/komolos-agent/main/install.sh | sh
+      - name: it is the latest release, and it starts
+        env: { WANT: "${{ needs.latest.outputs.version }}" }
+        run: |
+          bin="$HOME/.local/bin/komolos-agent"
+          [ "$RUNNER_OS" = Windows ] && bin="$(cygpath -u "$LOCALAPPDATA")/Programs/komolos/komolos-agent.exe"
+          got=$("$bin" --version); echo "installed: $got"
+          case "$got" in *"$WANT"*) ;; *) echo "expected $WANT"; exit 1 ;; esac
+          "$bin" --help > help.txt && head -3 help.txt
+  powershell:
+    needs: latest
+    name: Windows PowerShell
+    runs-on: windows-latest
+    steps:
+      - shell: powershell
+        env: { WANT: "${{ needs.latest.outputs.version }}" }
+        run: |
+          irm https://raw.githubusercontent.com/komolos-io/komolos-agent/main/install.ps1 | iex
+          $got = & "$env:LOCALAPPDATA\Programs\komolos\komolos-agent.exe" --version
+          "installed: $got"
+          if ("$got" -notlike "*$env:WANT*") { throw "expected $env:WANT" }
