@@ -80,15 +80,6 @@ func wrap(s string, w int) []string {
 	return out
 }
 
-// shownPath is the move's file as the engineer would type it.
-func shownPath(dir string) string {
-	p := workspace.Path(dir)
-	if !filepath.IsAbs(p) && !strings.HasPrefix(p, ".") {
-		p = "./" + p
-	}
-	return p
-}
-
 // spread puts right at the far end of a line w wide.
 func spread(left, right string, w int) string {
 	gap := w - lipgloss.Width(left) - lipgloss.Width(right)

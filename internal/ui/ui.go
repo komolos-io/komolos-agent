@@ -364,9 +364,8 @@ func Duration(d time.Duration) string {
 	return fmt.Sprintf("%dm %ds", int(d.Minutes()), int(d.Seconds())%60)
 }
 
-// Muted and Accent colour a fragment of text for use inside other lines.
-func (u *UI) Muted(s string) string  { return u.paint(dim, s) }
-func (u *UI) Accent(s string) string { return u.paint(aqua, s) }
+// Muted colours a fragment of text for use inside other lines.
+func (u *UI) Muted(s string) string { return u.paint(dim, s) }
 
 // Option is one answer on a list the engineer picks from.
 type Option struct {

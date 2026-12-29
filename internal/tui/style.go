@@ -15,7 +15,6 @@ import (
 var (
 	cTeal   = lipgloss.Color("37")
 	cAqua   = lipgloss.Color("44")
-	cDeep   = lipgloss.Color("23")
 	cGreen  = lipgloss.Color("42")
 	cAmber  = lipgloss.Color("214")
 	cRed    = lipgloss.Color("203")
