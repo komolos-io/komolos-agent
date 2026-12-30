@@ -38,9 +38,12 @@ func TestConsentIsAskedOnceForEachText(t *testing.T) {
 	}
 	old := termsText
 	defer func() { termsText = old }()
-	termsText = strings.ReplaceAll(old, "\n", "\r\n")
-	if !hasAccepted() {
-		t.Error("line endings count as a change")
+	// A checkout on Windows can give either kind.
+	unix := strings.ReplaceAll(old, "\r\n", "\n")
+	for _, s := range []string{unix, strings.ReplaceAll(unix, "\n", "\r\n")} {
+		if termsText = s; !hasAccepted() {
+			t.Error("line endings count as a change")
+		}
 	}
 	termsText = old + "\nA new clause."
 	if hasAccepted() || consentScreen() == nil {
