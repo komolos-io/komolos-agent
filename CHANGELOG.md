@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.3.1 (2026-12-29)
+
+### Fixed
+
+- The full-screen interface no longer crashes when it stays open. In v0.3.0 it
+  stopped with "index out of range" after about two minutes, or about one
+  minute while a job was running. Update before moving anything with v0.3.0,
+  or run it with `--plain`.
+
 ## v0.3.0 (2026-12-28)
 
 ### Added
