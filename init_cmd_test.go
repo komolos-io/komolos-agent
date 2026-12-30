@@ -484,7 +484,7 @@ func TestInitDatabaseRunAsksFirst(t *testing.T) {
 	opened := 0
 	defer func(old func(dbcheck.Target, string, bool) pgConn) { newPGConn = old }(newPGConn)
 	newPGConn = func(dbcheck.Target, string, bool) pgConn { opened++; return nil }
-	out, err := run(t, f, &sessions.Choice{Kind: "database"}, "postgresql://postgres@db1:5432/shop\n1\n1\npostgresql://postgres@db2:5432\n\nShop\n")
+	out, err := run(t, f, &sessions.Choice{Kind: "database"}, "postgresql://postgres@db1:5432/shop\n1\n1\npostgresql://postgres@db2:5432\n\n2\nShop\n")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -134,6 +134,11 @@ func runInit(ctx context.Context, args []string) error {
 
 	in := bufio.NewReader(os.Stdin)
 	u := ui.New(os.Stdout)
+	if interactive {
+		if err := askConsent(u, in); err != nil {
+			return err
+		}
+	}
 	intro := u.Welcome(version, "Looking for the cloud and Kubernetes logins on this machine")
 	r := sessions.Detect(ctx, env)
 	if *check {

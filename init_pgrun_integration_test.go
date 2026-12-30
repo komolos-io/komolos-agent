@@ -130,7 +130,7 @@ func TestServerCopy(t *testing.T) {
 	ok, failed, wg := itWriter(src, stop)
 	time.Sleep(time.Second)
 
-	out, part := itRun(t, src, dst, src+"/"+itDB+"\n1\n1\n"+dst+"\n\n"+itDB+"\ncutover "+itDB+"\n")
+	out, part := itRun(t, src, dst, src+"/"+itDB+"\n1\n1\n"+dst+"\n\n2\n"+itDB+"\ncutover "+itDB+"\n")
 	close(stop)
 	wg.Wait()
 	t.Logf("writer: %d writes, %d refused", ok.Load(), failed.Load())
@@ -184,7 +184,7 @@ func TestServerCopyCutoverFails(t *testing.T) {
 		}
 		return c
 	}
-	out, part := itRun(t, src, dst, src+"/"+itDB+"\n1\n1\n"+dst+"\n\n"+itDB+"\ncutover "+itDB+"\n")
+	out, part := itRun(t, src, dst, src+"/"+itDB+"\n1\n1\n"+dst+"\n\n2\n"+itDB+"\ncutover "+itDB+"\n")
 	if !strings.Contains(out, "injected failure") || !strings.Contains(out, "takes writes again") || part.Run.Result != "failed" {
 		t.Fatalf("run %+v", part.Run)
 	}
@@ -201,7 +201,7 @@ func TestServerCopyCutoverFails(t *testing.T) {
 func TestServerCopyDeclined(t *testing.T) {
 	src, dst := itServers(t)
 	itSetup(t, src, dst)
-	out, part := itRun(t, src, dst, src+"/"+itDB+"\n1\n1\n"+dst+"\n\n"+itDB+"\ny\nyes\ncutover shop\n\nabort\n")
+	out, part := itRun(t, src, dst, src+"/"+itDB+"\n1\n1\n"+dst+"\n\n2\n"+itDB+"\ny\nyes\ncutover shop\n\nabort\n")
 	if !strings.Contains(out, "Not cut over") || part.Run.Result != "stopped" {
 		t.Fatalf("run %+v", part.Run)
 	}
@@ -228,7 +228,7 @@ func TestServerCopyFenced(t *testing.T) {
 	itSetup(t, src, dst)
 	itPSQL(t, src, itDB, "CREATE PUBLICATION komolos_pub FOR ALL TABLES")
 	itPSQL(t, src, itDB, "COMMENT ON PUBLICATION komolos_pub IS 'komolos run 0badc0de by ops@other pid 7 since 2026-12-20T09:00:00Z'")
-	out, part := itRun(t, src, dst, src+"/"+itDB+"\n1\n1\n"+dst+"\n\n"+itDB+"\ncutover "+itDB+"\n")
+	out, part := itRun(t, src, dst, src+"/"+itDB+"\n1\n1\n"+dst+"\n\n2\n"+itDB+"\ncutover "+itDB+"\n")
 	if !strings.Contains(out, "another komolos run is copying") || !strings.Contains(out, "0badc0de by ops@other") {
 		t.Fatalf("not fenced:\n%s", out)
 	}
@@ -270,12 +270,12 @@ func TestServerCopyHeldBack(t *testing.T) {
 	src, dst := itServers(t)
 	itSetup(t, src, dst)
 	want := "cutover " + itDB
-	r := &lineReader{lines: []string{src + "/" + itDB, "1", "1", dst, "", itDB, "", want, "", "abort"}}
+	r := &lineReader{lines: []string{src + "/" + itDB, "1", "1", dst, "", "2", itDB, "", want, "", "abort"}}
 	r.hook = func(i int) {
 		switch i {
-		case 6: // at the first cutover question: a sequence the destination lacks
+		case 7: // at the first cutover question: a sequence the destination lacks
 			itPSQL(t, src, itDB, "CREATE SEQUENCE it_late_seq")
-		case 8: // after the refusal: put it on the destination too
+		case 9: // after the refusal: put it on the destination too
 			itPSQL(t, dst, itDB, "CREATE SEQUENCE it_late_seq")
 		}
 	}
@@ -339,8 +339,8 @@ func TestServerCopyRowsDiffer(t *testing.T) {
 	src, dst := itServers(t)
 	itSetup(t, src, dst)
 	want := "cutover " + itDB
-	out, part, report := itSteps(t, []string{src + "/" + itDB, "1", "1", dst, "", itDB, want}, func(i int) {
-		if i == 6 {
+	out, part, report := itSteps(t, []string{src + "/" + itDB, "1", "1", dst, "", "2", itDB, want}, func(i int) {
+		if i == 7 {
 			itPSQL(t, dst, itDB, "UPDATE orders SET note = 'not what the source has' WHERE id = 777")
 		}
 	})
@@ -361,8 +361,8 @@ func TestServerCopyNewTableHoldsBack(t *testing.T) {
 	src, dst := itServers(t)
 	itSetup(t, src, dst)
 	want := "cutover " + itDB
-	out, part, report := itSteps(t, []string{src + "/" + itDB, "1", "1", dst, "", itDB, "", want, "abort"}, func(i int) {
-		if i == 6 {
+	out, part, report := itSteps(t, []string{src + "/" + itDB, "1", "1", dst, "", "2", itDB, "", want, "abort"}, func(i int) {
+		if i == 7 {
 			itPSQL(t, src, itDB, "CREATE TABLE late (id int PRIMARY KEY)")
 		}
 	})
@@ -387,8 +387,8 @@ func TestServerCopyLeftBehind(t *testing.T) {
 CREATE MATERIALIZED VIEW per_customer AS SELECT customer_id, sum(total) AS total FROM orders GROUP BY 1;
 CREATE MATERIALIZED VIEW best AS SELECT max(total) AS m FROM per_customer; SELECT lo_from_bytea(0, 'hello')`)
 	want := "cutover " + itDB
-	out, part, report := itSteps(t, []string{src + "/" + itDB, "1", "1", dst, "", itDB, want, "", want}, func(i int) {
-		if i == 7 {
+	out, part, report := itSteps(t, []string{src + "/" + itDB, "1", "1", dst, "", "2", itDB, want, "", want}, func(i int) {
+		if i == 8 {
 			sh := "pg_dump -w -a -b -T '*.*' -d '" + src + "/" + itDB + "' | psql -X -w -q -d '" + dst + "/" + itDB + "'"
 			if b, err := exec.Command("bash", "-o", "pipefail", "-c", sh).CombinedOutput(); err != nil {
 				t.Errorf("%v: %s", err, b)
@@ -418,7 +418,7 @@ func TestServerCopyNotFullyChecked(t *testing.T) {
 	itPSQL(t, src, itDB, "CREATE TABLE log (what text); INSERT INTO log SELECT 'l' || g FROM generate_series(1, 5000) g")
 	defer func() { compareLimit = 0 }()
 	compareLimit = 200 << 10
-	out, part, _ := itSteps(t, []string{src + "/" + itDB, "1", "1", dst, "", itDB, "cutover " + itDB}, nil)
+	out, part, _ := itSteps(t, []string{src + "/" + itDB, "1", "1", dst, "", "2", itDB, "cutover " + itDB}, nil)
 	for _, s := range []string{"only the first and last 10000 of", "public.log only counted", "Not everything could be checked"} {
 		if !strings.Contains(out, s) {
 			t.Errorf("output lacks %q", s)
@@ -437,8 +437,8 @@ func TestServerCopyStopsWhenTablesChange(t *testing.T) {
 	itSetup(t, src, dst)
 	defer func(d time.Duration) { driftEvery = d }(driftEvery)
 	driftEvery = 100 * time.Millisecond
-	out, part, report := itSteps(t, []string{src + "/" + itDB, "1", "1", dst, "", itDB}, func(i int) {
-		if i == 5 {
+	out, part, report := itSteps(t, []string{src + "/" + itDB, "1", "1", dst, "", "2", itDB}, func(i int) {
+		if i == 6 {
 			go func() {
 				for n := 0; n < 200; n++ {
 					o, _ := exec.Command("psql", "-X", "-w", "-At", "-d", src+"/"+itDB, "-c", "SELECT count(*) FROM pg_replication_slots").Output()

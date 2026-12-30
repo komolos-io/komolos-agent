@@ -33,6 +33,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/komolos-io/komolos-agent/internal/inventory"
@@ -70,6 +71,7 @@ Move an app between Kubernetes clusters:
 
 For scripts: --json, --plain, --print-wrapper, --version.
 Add -h after any of these for its options. Nothing is sent to Komolos.
+The terms of use and the privacy notice: --terms, --privacy.
 `
 
 // splitMode reads the mode flag, which must be the first argument, so that a
@@ -118,7 +120,7 @@ func splitMode(args []string) (mode, target string, rest []string, err error) {
 		if target != "postgres" {
 			return "", "", nil, fmt.Errorf("--%s needs a target: postgres", mode)
 		}
-	case "print-wrapper", "version", "v", "help", "h":
+	case "print-wrapper", "version", "v", "help", "h", "terms", "privacy":
 		if hasValue {
 			return "", "", nil, fmt.Errorf("--%s takes no value", mode)
 		}
@@ -134,10 +136,20 @@ func main() {
 		fmt.Fprintf(os.Stderr, "error: %v\n\n%s", err, usage)
 		os.Exit(2)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// A closed window or a shutdown stops a move as Ctrl-C does, so it can put
+	// the source back.
+	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) { // nohup asked to go on without a window
+		signals = append(signals, syscall.SIGHUP)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), signals...)
 	defer stop()
 
 	switch mode {
+	case "terms":
+		fmt.Print(termsText)
+	case "privacy":
+		fmt.Print(privacyText)
 	case "init":
 		err = runInit(ctx, rest)
 	case "collect":

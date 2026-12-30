@@ -10,12 +10,32 @@
 | `l` | on the start screen: the cloud logins on this machine |
 | `esc` | back to the start; what runs keeps running |
 | `tab` | the next move, when there is more than one |
-| `q`, `ctrl+c` | quit; asks again while something runs |
+| `pgup` `pgdn` | earlier and newer lines |
+| `q`, `ctrl+c` | quit; asks again while something runs, then waits until a move has put the source back |
 
 The full screen needs a terminal of 72 by 20. A smaller one, a pipe,
 `--plain`, `NO_COLOR` or `TERM=dumb` give numbered lines and typed answers
 instead. A typed password is not hidden there, so leave it out of the address
 and use `PGPASSWORD` or `~/.pgpass`.
+
+The font and its size are your terminal's. The colours follow its light or dark
+background. `KOMOLOS_REDUCE_MOTION=1` keeps everything still.
+
+If the screen itself has a fault, it recovers and the moves go on. It writes
+the details to `komolos-fault-PID.txt` in your temporary folder and sends them
+nowhere.
+
+## Terms
+
+The first time, Komolos asks you to accept the [terms of use](../TERMS.md) and
+the [privacy notice](../PRIVACY.md), before it reads anything. The answer is
+kept in `komolos/accepted-terms.json` in your user settings folder, and it asks
+again when either text changes. `--terms` and `--privacy` print them. Commands
+for scripts don't ask.
+
+Before a move changes anything it asks whether you are allowed to move that
+system and have a backup you can restore. When you said yes is kept in
+`komolos.yaml`.
 
 ## komolos.yaml
 

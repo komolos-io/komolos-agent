@@ -30,9 +30,10 @@ import (
 const FileName = "komolos.yaml"
 
 // SchemaVersion changes whenever a field is added, removed or changes meaning.
-// 0.2 holds several sources (parts) in one move; 0.1 files, with one source
+// 0.3 adds when a run was confirmed, and says before a change what may be left
+// on the source. 0.2 holds several sources (parts) in one move; 0.1 files, with one source
 // at the top level, are read as a move with one part.
-const SchemaVersion = "0.2"
+const SchemaVersion = "0.3"
 
 // Stages, in order.
 const (
@@ -84,10 +85,13 @@ type Run struct {
 	// ID names this run; Owner is who ran it, where: "timi@laptop pid 4242".
 	// The same two are written on the source's publication while the copy
 	// runs, so a second run against the database sees whose copy it is.
-	ID       string    `json:"id,omitempty"`
-	Owner    string    `json:"owner,omitempty"`
-	Started  time.Time `json:"started"`
-	Finished time.Time `json:"finished,omitempty"`
+	ID    string `json:"id,omitempty"`
+	Owner string `json:"owner,omitempty"`
+	// Confirmed is when whoever ran it said they may move this database and
+	// have a backup they can restore.
+	Confirmed time.Time `json:"confirmed,omitempty"`
+	Started   time.Time `json:"started"`
+	Finished  time.Time `json:"finished,omitempty"`
 	// Result is "moved", "moved-not-fully-checked", "stopped" or "failed".
 	Result string `json:"result"`
 	Error  string `json:"error,omitempty"`
@@ -256,6 +260,13 @@ func Save(dir string, s *State, now time.Time) error {
 		return err
 	}
 	if _, err := tmp.Write(b.Bytes()); err != nil {
+		tmp.Close()
+		os.Remove(tmp.Name())
+		return err
+	}
+	// On the disk before it takes the old file's place, so a power cut leaves
+	// one of the two whole.
+	if err := tmp.Sync(); err != nil {
 		tmp.Close()
 		os.Remove(tmp.Name())
 		return err

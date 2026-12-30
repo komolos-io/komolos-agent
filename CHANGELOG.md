@@ -33,6 +33,28 @@
 - Options that only write a plan say so.
 - The README is one page. The details are in `docs/`.
 
+- The full-screen interface has a new look: more contrast, one accent colour,
+  named stages, less clutter, and colours for light terminals too. What is
+  being worked on is one line at the foot, with a bar when the share done was
+  measured. `KOMOLOS_REDUCE_MOTION=1` keeps it still. `pgup` shows earlier
+  lines, and an answer can be edited with the arrow keys.
+- Komolos asks you to accept its terms of use and privacy notice the first
+  time, before it reads anything, and whether you may move a system and have a
+  backup before it changes one. `--terms` and `--privacy` print the texts.
+- `komolos.yaml` is schema 0.3. It says when a run was confirmed and, from
+  before the first change, what may be left on the source if the program is
+  killed.
+
+### Fixed
+
+- Quitting during a move waits until the source takes writes again and the
+  copy's login is removed. It used to wait three seconds, which could leave
+  the source read-only. Closing the window asks for the same undo, as far as
+  the system allows time for it.
+- A fault in drawing the screen, or in one job, no longer ends the others.
+- What jobs report reaches the screen in the order it happened, and an older
+  read of the logins no longer replaces a newer one.
+
 ## v0.3.1 (2026-12-29)
 
 ### Fixed
