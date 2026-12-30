@@ -5,4 +5,5 @@ dist/
 inventory-*.json
 # Migration bundles contain the namespace's Secrets: never commit them
 komolos-migration-*/
+!/.claude/skills/komolos-migration-engineering/
 last-migration/
