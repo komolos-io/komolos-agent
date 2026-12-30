@@ -355,3 +355,48 @@ func TestTitle(t *testing.T) {
 		}
 	}
 }
+
+// The screen stays open for hours during a large copy. v0.3.0 crashed after
+// about a minute with a job running, and two minutes without one, because
+// the moving colours ran off the start of the palette.
+func TestScreenStaysOpen(t *testing.T) {
+	release := make(chan struct{})
+	h := newHarness(t, func(ctx context.Context, j *Job, _ *sessions.Choice) error {
+		j.Start("Copying rows", "working")
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil
+	})
+	defer close(release)
+	const day = int(24 * time.Hour / tick)
+	check := func(what string) {
+		t.Helper()
+		for _, from := range []int{0, 780, 1580, day} {
+			for f := from; f < from+40; f++ {
+				h.m.frame = f
+				if h.m.View() == "" {
+					t.Fatalf("%s: empty screen at frame %d", what, f)
+				}
+			}
+		}
+	}
+	check("choose source")
+	h.press("enter")
+	if n, _ := h.m.busy(); n != 1 {
+		t.Fatalf("%d jobs running, want 1", n)
+	}
+	check("job running")
+}
+
+func TestShadeRepeats(t *testing.T) {
+	n := len(gradient)
+	for f := 0; f < 3000; f++ {
+		for i := 0; i < 30; i++ {
+			if shade(i, f) != shade(i, f%n) || shade(i+1, f+1) != shade(i, f) {
+				t.Fatalf("letter %d at frame %d has the wrong colour", i, f)
+			}
+		}
+	}
+}

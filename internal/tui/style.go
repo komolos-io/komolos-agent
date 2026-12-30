@@ -72,11 +72,18 @@ func shimmer(s string, frame int) string {
 	var b strings.Builder
 	i := 0
 	for _, r := range s {
-		c := gradient[(i+len(gradient)*100-frame)%len(gradient)]
-		b.WriteString(lipgloss.NewStyle().Foreground(c).Bold(true).Render(string(r)))
+		b.WriteString(lipgloss.NewStyle().Foreground(shade(i, frame)).Bold(true).Render(string(r)))
 		i++
 	}
 	return b.String()
+}
+
+// shade is the palette colour of letter i at a frame. frame grows for as long
+// as the screen is open, so it is reduced first: Go's % keeps the sign, and a
+// negative index stops the program.
+func shade(i, frame int) lipgloss.Color {
+	n := len(gradient)
+	return gradient[(i+n-frame%n)%n]
 }
 
 // Short status words shown beside a running job's spinner. They change
