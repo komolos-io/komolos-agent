@@ -12,6 +12,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -105,12 +106,15 @@ type Job struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
-	send   func(tea.Msg)
+	// send passes a message to the screen, in order; changed asks it to
+	// draw again.
+	send    func(tea.Msg)
+	changed func()
 }
 
 func newJob(parent context.Context, id int, kind, title string, send func(tea.Msg)) *Job {
 	ctx, cancel := context.WithCancel(parent)
-	return &Job{ID: id, Kind: kind, title: title, started: time.Now(), ctx: ctx, cancel: cancel, send: send}
+	return &Job{ID: id, Kind: kind, title: title, started: time.Now(), ctx: ctx, cancel: cancel, send: send, changed: func() {}}
 }
 
 // NewJob makes a job outside the interface, for tests of what runs in one.
@@ -118,7 +122,19 @@ func NewJob(ctx context.Context, title string) *Job {
 	return newJob(ctx, 1, KindFlow, title, func(tea.Msg) {})
 }
 
+// run1 runs the job's work. A fault in it fails this job and no other; the
+// work has undone what it must by the time the fault gets here.
+func (j *Job) run1(f func() error) {
+	defer func() {
+		if v := recover(); v != nil {
+			j.finish(fmt.Errorf("stopped by a fault in komolos: %s", MaskSecrets(fmt.Sprint(v))))
+		}
+	}()
+	j.finish(f())
+}
+
 func (j *Job) add(l line) int {
+	defer j.changed()
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.lines = append(j.lines, l)
@@ -200,6 +216,7 @@ func (j *Job) ask(p *prompt) answer {
 	p.seq = j.asked
 	j.prompt, j.state = p, Waiting
 	j.mu.Unlock()
+	j.changed()
 	var a answer
 	select {
 	case a = <-p.reply:
@@ -211,6 +228,7 @@ func (j *Job) ask(p *prompt) answer {
 		j.state = Running
 	}
 	j.mu.Unlock()
+	j.changed()
 	return a
 }
 
@@ -229,6 +247,7 @@ type progress struct {
 }
 
 func (p *progress) Set(s string) {
+	defer p.j.changed()
 	p.j.mu.Lock()
 	defer p.j.mu.Unlock()
 	p.j.lines[p.i].value = s
@@ -236,6 +255,7 @@ func (p *progress) Set(s string) {
 }
 
 func (p *progress) Done(m ui.Mark, v string) {
+	defer p.j.changed()
 	p.j.mu.Lock()
 	defer p.j.mu.Unlock()
 	l := &p.j.lines[p.i]
@@ -246,6 +266,7 @@ func (p *progress) Done(m ui.Mark, v string) {
 // Clear takes the step off the screen: it went well and there is nothing to
 // read in it.
 func (p *progress) Clear() {
+	defer p.j.changed()
 	p.j.mu.Lock()
 	defer p.j.mu.Unlock()
 	p.j.lines[p.i].kind = kGone
@@ -290,47 +311,65 @@ func (j *Job) Exec(cmd *exec.Cmd) error {
 func (j *Job) Context() context.Context { return j.ctx }
 
 func (j *Job) finish(err error) {
+	defer j.changed()
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.ended, j.prompt, j.status = time.Now(), nil, ""
-	if err != nil && j.ctx.Err() == nil {
-		j.state, j.err = Failed, firstLine(err.Error())
-		j.lines = append(j.lines, line{kind: kNote, mark: ui.Fail, value: j.err})
-		return
-	}
-	j.state = Done
 	// Any step left spinning is over.
 	for i := range j.lines {
 		if j.lines[i].kind == kLive {
 			j.lines[i].kind, j.lines[i].mark = kRow, ui.Item
 		}
 	}
+	if err != nil && j.ctx.Err() == nil {
+		j.state, j.err = Failed, firstLine(err.Error())
+		j.lines = append(j.lines, line{kind: kNote, mark: ui.Fail, value: j.err})
+		return
+	}
+	j.state = Done
 }
 
 // snapshot is a copy of what the interface draws.
 type snapshot struct {
 	title, stage, result, partID, status, err, run string
 	state                                          State
-	lines                                          []line
+	lines                                          []line // nil in a brief
+	n                                              int    // how many lines
 	prompt                                         *prompt
 	started, ended, celebrate                      time.Time
-}
-
-// summary is the last result row, or "done".
-func (s snapshot) summary() string {
-	for i := len(s.lines) - 1; i >= 0; i-- {
-		if s.lines[i].kind == kRow && s.lines[i].value != "" {
-			return s.lines[i].value
-		}
-	}
-	return "done"
 }
 
 func (j *Job) snap() snapshot {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	s := j.head()
+	s.lines = append([]line(nil), j.lines...)
+	return s
+}
+
+// brief is snap without the lines, which can be many: it is read for every
+// job on every frame.
+func (j *Job) brief() snapshot {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.head()
+}
+
+func (j *Job) head() snapshot {
 	return snapshot{title: j.title, stage: j.stage, result: j.result, partID: j.partID, status: j.status, err: j.err, run: j.run, state: j.state,
-		lines: append([]line(nil), j.lines...), prompt: j.prompt, started: j.started, ended: j.ended, celebrate: j.celebrate}
+		n: len(j.lines), prompt: j.prompt, started: j.started, ended: j.ended, celebrate: j.celebrate}
+}
+
+// summary is the last result row, or "done".
+func (j *Job) summary() string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for i := len(j.lines) - 1; i >= 0; i-- {
+		if j.lines[i].kind == kRow && j.lines[i].value != "" {
+			return j.lines[i].value
+		}
+	}
+	return "done"
 }
 
 var (

@@ -50,8 +50,10 @@ func runTUI(ctx context.Context, c tuiConfig) error {
 		return err
 	}
 	return tui.Run(ctx, tui.Options{
-		Version: version,
-		Dir:     c.dir,
+		Version:     version,
+		Dir:         c.dir,
+		Consent:     consentScreen(),
+		NoAnimation: os.Getenv("KOMOLOS_REDUCE_MOTION") != "",
 		Discover: func(ctx context.Context) *sessions.Report {
 			r := sessions.Detect(ctx, c.env)
 			if c.check {
@@ -83,6 +85,7 @@ func streamCollect(ctx context.Context, j *tui.Job, exe string, args []string) e
 	cmd.Env = append(os.Environ(), "NO_COLOR=1", "KOMOLOS_NO_BANNER=1")
 	pr, pw := io.Pipe()
 	cmd.Stdout, cmd.Stderr = pw, pw
+	cmd.WaitDelay = 3 * time.Second // ssh may hold the pipe after a stop
 	live := j.Start("Collecting", "starting ssh, read-only")
 	if err := cmd.Start(); err != nil {
 		live.Done(ui.Fail, err.Error())
@@ -111,6 +114,9 @@ func handOverMigrate(ctx context.Context, j *tui.Job, exe string, args []string)
 		{Label: "Open it", Detail: "plan, then your yes", Mark: ui.Item},
 		{Label: "Not now", Detail: "save the command for later", Mark: ui.Item}})
 	if k != 1 {
+		return errReported{errNotApplied}
+	}
+	if !confirmMove(j, "this app") {
 		return errReported{errNotApplied}
 	}
 	err := j.Exec(exec.CommandContext(ctx, exe, append([]string{"--migrate", "k8s"}, args...)...))

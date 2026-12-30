@@ -16,7 +16,9 @@ import (
 
 const (
 	panelW = 30
-	labelW = 20
+	labelW = 22
+	// measureW is as wide as a view gets: longer lines are hard to read.
+	measureW = 112
 )
 
 // fit makes s exactly w cells wide.
@@ -106,13 +108,24 @@ func moveName(dir string) string {
 	return filepath.Base(dir)
 }
 
-func (m *Model) spin() string { return sAqua.Render(spinner[m.frame%len(spinner)]) }
-
-// View draws the whole screen: the header, the jobs panel, the focused
-// pane and the status line.
-func (m *Model) View() string {
+// draw is the whole screen: a line of header, the focused view with the list
+// of jobs beside it when there are several, and a line of keys. Space, not
+// rules, keeps them apart.
+func (m *Model) draw() string {
+	if m.probe != nil {
+		m.probe()
+	}
 	w, h := max(m.w, 40), max(m.h, 12)
-	bodyH := h - 4
+	bodyH := h - 2
+	var b strings.Builder
+	b.WriteString(fit(m.header(w), w) + "\n")
+	if m.consent != nil {
+		for _, l := range rows(m.popup(w, bodyH), bodyH) {
+			b.WriteString(fit(l, w) + "\n")
+		}
+		b.WriteString(fit(m.status(w), w))
+		return b.String()
+	}
 	var left []string
 	pw := 0
 	if w >= 96 && m.several() {
@@ -123,18 +136,13 @@ func (m *Model) View() string {
 	if pw > 0 {
 		paneW -= 2
 	}
-	right := rows(m.pane(paneW, bodyH), bodyH)
-
-	var b strings.Builder
-	b.WriteString(fit(m.header(w), w) + "\n")
-	b.WriteString(sFaint.Render(strings.Repeat("─", w)) + "\n")
+	right := rows(m.pane(min(paneW, measureW), bodyH), bodyH)
 	for i := 0; i < bodyH; i++ {
 		if pw > 0 {
-			b.WriteString(fit(left[i], pw) + sFaint.Render("│ "))
+			b.WriteString(fit(left[i], pw) + sLine.Render("│ "))
 		}
 		b.WriteString(fit(right[i], paneW) + "\n")
 	}
-	b.WriteString(sFaint.Render(strings.Repeat("─", w)) + "\n")
 	b.WriteString(fit(m.status(w), w))
 	return b.String()
 }
@@ -152,15 +160,15 @@ func (m *Model) several() bool {
 }
 
 func (m *Model) header(w int) string {
-	brand := " " + shimmer("◆ komolos", m.frame/2) + "  " + sDim.Render("move ") + sAqua.Render(moveName(m.o.Dir))
+	brand := " " + sStrong.Render("◆") + sTitle.Render(" Komolos") + "  " + sDim.Render(moveName(m.o.Dir))
 	running, waiting := m.busy()
 	// The job in view shows its own state; the header counts the others.
-	if j := m.focus.job; j != nil && j.snap().state == Waiting {
+	if j := m.focus.job; j != nil && j.brief().state == Waiting {
 		waiting--
 	}
 	var parts []string
 	if running > 0 {
-		parts = append(parts, m.spin()+" "+sAqua.Render(strconv.Itoa(running)+" running"))
+		parts = append(parts, m.spin()+" "+sDim.Render(strconv.Itoa(running)+" running"))
 	}
 	if waiting > 0 {
 		parts = append(parts, sAmber.Render("● "+strconv.Itoa(waiting)+" more "+plural0(waiting, "needs", "need")+" you"))
@@ -174,22 +182,29 @@ func (m *Model) header(w int) string {
 
 // status is the line at the bottom: the run, then the keys that work here.
 func (m *Model) status(w int) string {
+	if m.stopping {
+		return " " + m.spin() + " " + sAmber.Render("Stopping. Putting things back as they were; don't close this window.")
+	}
 	left := " "
 	if m.focus.job != nil {
-		left += sDim.Render(m.focus.job.snap().run)
+		left += sFaint.Render(m.focus.job.brief().run)
 	}
+	keys := m.keys() + " "
 	if m.flash != "" && time.Since(m.flashAt) < 6*time.Second {
 		left = " " + sAmber.Render(m.flash)
+		if lipgloss.Width(left)+lipgloss.Width(keys)+1 > w {
+			keys = "" // what was just said, whole, before the keys
+		}
 	}
-	return spread(left, m.keys()+" ", w)
+	return spread(left, keys, w)
 }
 
 func keyHint(pairs ...string) string {
 	var out []string
 	for i := 0; i+1 < len(pairs); i += 2 {
-		out = append(out, sKey.Render(pairs[i])+" "+sDim.Render(pairs[i+1]))
+		out = append(out, sBold.Render(pairs[i])+" "+sFaint.Render(pairs[i+1]))
 	}
-	return strings.Join(out, "  ")
+	return strings.Join(out, sLine.Render("  ·  "))
 }
 
 func (m *Model) keys() string {
@@ -197,9 +212,21 @@ func (m *Model) keys() string {
 	if m.several() {
 		tab = []string{"tab", "jobs"}
 	}
+	if m.above > 0 && m.focus.job != nil {
+		tab = append([]string{"pgup", "earlier"}, tab...)
+	}
+	if m.scroll > 0 {
+		tab = append([]string{"pgdn", "newer"}, tab...)
+	}
 	hint := func(pairs ...string) string { return keyHint(append(pairs, tab...)...) }
+	if v := m.consent; v != nil {
+		if v.doc != "" {
+			return keyHint("↑↓", "scroll", "space", "next page", "esc", "back")
+		}
+		return keyHint("←→", "choose", "⏎", "confirm", "y", "yes", "n", "no")
+	}
 	if j := m.focus.job; j != nil {
-		p := j.snap().prompt
+		p := j.brief().prompt
 		switch {
 		case p != nil && len(p.options) > 0:
 			return hint("↑↓", "move", "⏎", "pick", "ctrl+o", m.allWord(), "esc", "home")
@@ -212,6 +239,9 @@ func (m *Model) keys() string {
 	}
 	if m.focus.part != "" {
 		return hint("esc", "home", "q", "quit")
+	}
+	if m.report == nil {
+		return hint("q", "quit")
 	}
 	logins := "logins"
 	if m.showLogins {
@@ -254,12 +284,12 @@ func stageName(s string) string {
 
 // panel is the jobs list on the left.
 func (m *Model) panel(w int) []string {
-	out := []string{"", " " + sFaint.Render("JOBS")}
+	out := []string{"", "  " + sFaint.Render("JOBS")}
 	item := func(focused bool, icon, title, sub string) {
 		bar := " "
 		if focused {
-			bar = sBar.Render("▌")
-			title = sBold.Render(title)
+			bar = sStrong.Render("▌")
+			title = sTitle.Render(title)
 		}
 		out = append(out, fit(bar+icon+" "+title, w))
 		if sub != "" {
@@ -274,9 +304,9 @@ func (m *Model) panel(w int) []string {
 		}
 	}
 	home := m.focus.job == nil && m.focus.part == ""
-	item(home, sTeal.Render("◆"), "Choose source", "")
+	item(home, sAccent.Render("◆"), "Choose source", "")
 	for _, j := range m.jobs {
-		s := j.snap()
+		s := j.brief()
 		if (j.Kind == KindDiscover || j.Kind == KindCheck) && s.state == Done {
 			continue // the list on Choose source is its result
 		}
@@ -290,7 +320,10 @@ func (m *Model) panel(w int) []string {
 				sub = stageName(s.stage) + " done"
 			}
 		case Done:
-			sub = s.summary()
+			sub = j.summary()
+			if j.Kind == KindFlow && s.stage == "" {
+				icon, sub = sFaint.Render("○"), "not started"
+			}
 			if j.Kind == KindFlow && s.stage == workspace.StagePlan {
 				sub = "plan saved"
 			} else if j.Kind == KindFlow && s.stage == workspace.StageCutover {
@@ -304,7 +337,7 @@ func (m *Model) panel(w int) []string {
 		item(m.focus.job == j, icon, m.addr(s.title), sub)
 	}
 	if others := m.others(); len(others) > 0 {
-		out = append(out, "", " "+sFaint.Render("SAVED"))
+		out = append(out, "", "  "+sFaint.Render("SAVED"))
 		for _, p := range others {
 			item(m.focus.part == p.ID, sDim.Render("◇"), Title(p.Source), stageName(p.Stage)+" · "+ago(p.Updated))
 		}
@@ -330,7 +363,7 @@ func ago(t time.Time) string {
 func (m *Model) jobIcon(s snapshot) string {
 	switch s.state {
 	case Waiting:
-		if (m.frame/6)%2 == 0 {
+		if m.still || phase(m.frame, 20) < 12 {
 			return sAmber.Bold(true).Render("●")
 		}
 		return sAmber.Render("○")
@@ -360,10 +393,11 @@ func (m *Model) pane(w, h int) []string {
 // homePane is Choose source, or the welcome while the logins are read.
 func (m *Model) homePane(w, h int) []string {
 	if m.report == nil {
-		return m.welcome(w)
+		return m.welcome(w, h)
 	}
 	r := m.report
-	out := []string{"", " " + sTitle.Render("What are you moving?"), ""}
+	out := m.masthead(w, h)
+	out = append(out, "", "  "+sTitle.Render("What are you moving?"), "")
 
 	entries := m.entries()
 	lw := 0
@@ -378,7 +412,7 @@ func (m *Model) homePane(w, h int) []string {
 	for _, e := range entries {
 		switch e.kind {
 		case "section":
-			list = append(list, "", " "+sFaint.Render("── ")+sSection.Render(e.label)+" "+sFaint.Render(strings.Repeat("─", max(3, min(w-8, 52)-lipgloss.Width(e.label)))))
+			list = append(list, "", "  "+sStrong.Render(e.label))
 		case "note":
 			list = append(list, "       "+mark(e.mark)+" "+sAmber.Render(e.label))
 		default:
@@ -387,9 +421,9 @@ func (m *Model) homePane(w, h int) []string {
 			if e.selectable {
 				key = fmt.Sprintf("%2d", n+1)
 				if n == m.cursor {
-					cur = sCursor.Render("❯ ")
-					label = sBold.Render(label)
-					key = sKey.Render(key)
+					cur = sStrong.Render("❯ ")
+					label = sStrong.Render(label)
+					key = sStrong.Render(key)
 					cursorAt = len(list)
 				} else {
 					key = sDim.Render(key)
@@ -398,7 +432,11 @@ func (m *Model) homePane(w, h int) []string {
 			} else {
 				label, value = sDim.Render(label), sFaint.Render(e.value)
 			}
-			list = append(list, " "+cur+key+"  "+mark(e.mark)+"  "+label+value)
+			mk := " "
+			if e.mark != ui.Item {
+				mk = mark(e.mark)
+			}
+			list = append(list, " "+cur+key+" "+mk+" "+label+value)
 		}
 	}
 	var foot []string
@@ -409,7 +447,7 @@ func (m *Model) homePane(w, h int) []string {
 		}
 		foot = append(foot, "")
 		for _, l := range wrap(how, w-4) {
-			foot = append(foot, " "+sDim.Render(l))
+			foot = append(foot, "  "+sFaint.Render(l))
 		}
 	}
 
@@ -427,92 +465,84 @@ func (m *Model) homePane(w, h int) []string {
 	} else {
 		m.homeTop = 0
 	}
-	all := append(append(out, list...), foot...)
-	// Slide the list in, a few lines a frame, when it first appears.
-	if shown := m.reveal[nil]; shown < len(all) {
-		for i := shown; i < len(all); i++ {
-			all[i] = ""
-		}
-	}
-	return all
+	return append(append(out, list...), foot...)
 }
 
-// welcome is the logo and the moving packets, shown while the first read
-// runs.
-func (m *Model) welcome(w int) []string {
+// masthead is the wordmark, where there is room for it.
+func (m *Model) masthead(w, h int) []string {
+	if w < 60 || h < 24 {
+		return nil
+	}
 	out := []string{""}
-	for i, l := range strings.Split(ui.Logo, "\n") {
-		c := gradient[(i+m.frame/3)%len(gradient)]
-		if m.o.NoAnimation {
-			c = gradient[i%len(gradient)]
-		}
-		out = append(out, "  "+lipgloss.NewStyle().Foreground(c).Bold(true).Render(l))
+	for _, l := range m.wordmark() {
+		out = append(out, "  "+l)
 	}
-	out = append(out, "")
-	left, right, pathRow, dots := ui.Scene()
-	p := m.frame % (dots + 2)
-	if m.o.NoAnimation {
-		p = 2
-	}
-	for i := range left {
-		mid := strings.Repeat(" ", 2+2*dots+2)
-		if i == pathRow {
-			var b strings.Builder
-			b.WriteString("  ")
-			for d := 0; d < dots; d++ {
-				switch {
-				case d == p:
-					b.WriteString(sAqua.Bold(true).Render("●"))
-				case d == p-1:
-					b.WriteString(sTeal.Render("•"))
-				default:
-					b.WriteString(sFaint.Render("∙"))
-				}
-				b.WriteString(" ")
-			}
-			b.WriteString(sDim.Render("▸ "))
-			mid = b.String()
-		}
-		rc := sTeal
-		if i == len(right)-1 {
-			rc = sDim
-		}
-		out = append(out, "  "+lipgloss.NewStyle().Foreground(gradient[min(i, 4)]).Render(left[i])+mid+rc.Render(right[i]))
-	}
-	out = append(out, "", "  "+sTitle.Render("Welcome to Komolos. Let's bring your systems home."), "",
-		"  "+m.spin()+"  "+shimmer(phrase(KindDiscover, m.frame)+"…", m.frame))
 	return out
 }
 
-// tracker is one dot for each stage, filled in as each is saved, and the
-// name of the one under way.
-func (m *Model) tracker(s snapshot) string {
+// welcome is the wordmark and what is moving home, shown while the first read
+// runs.
+func (m *Model) welcome(w, h int) []string {
+	out := append(m.masthead(w, h), "")
+	if h >= 24 {
+		left, right, pathRow, dots := ui.Scene()
+		at := float64(phase(m.frame/2, dots+3))
+		if m.still {
+			at = 2
+		}
+		for i := range left {
+			mid := strings.Repeat(" ", 2+2*dots+2)
+			if i == pathRow {
+				var b strings.Builder
+				b.WriteString("  ")
+				for d := 0; d < dots; d++ {
+					c := blend(cLine, cAccent, near(float64(d)-at, 2.5))
+					b.WriteString(lipgloss.NewStyle().Foreground(c).Render("●") + " ")
+				}
+				b.WriteString(sDim.Render("▸ "))
+				mid = b.String()
+			}
+			out = append(out, "  "+sDim.Render(left[i])+mid+sAccent.Render(right[i]))
+		}
+		out = append(out, "")
+	}
+	return append(out, "  "+sTitle.Render("Welcome to Komolos. Let's bring your systems home."), "",
+		"  "+m.pulse()+" "+m.glow(phrase(KindDiscover, m.frame)))
+}
+
+// tracker names the stages: those done, the one under way, those to come. A
+// narrow window has room for the name of one only.
+func (m *Model) tracker(s snapshot, w int) string {
 	done := -1
 	for i, st := range workspace.Stages {
 		if st == s.stage {
 			done = i
 		}
 	}
-	var b strings.Builder
-	b.WriteString(" ")
+	names := w >= 84
+	out := "  "
 	for i, st := range workspace.Stages {
 		if i > 0 {
-			b.WriteString(" ")
+			out += sLine.Render(map[bool]string{true: " ─ ", false: " "}[names])
+		}
+		name := ""
+		if names {
+			name = " " + stageName(st)
 		}
 		switch {
 		case i <= done:
-			b.WriteString(sGreen.Render("●"))
+			out += sGreen.Render("●") + sDim.Render(name)
 		case i == done+1 && (s.state == Running || s.state == Waiting):
-			style := sAqua.Bold(true)
+			style := sStrong
 			if s.prompt != nil && s.prompt.final {
 				style = sFinal
 			}
-			b.WriteString(style.Render("◉ " + stageName(st)))
+			out += style.Render("◆ " + stageName(st))
 		default:
-			b.WriteString(sFaint.Render("○"))
+			out += sFaint.Render("○" + name)
 		}
 	}
-	return b.String()
+	return out
 }
 
 func (m *Model) jobPane(j *Job, w, h int) []string {
@@ -524,7 +554,7 @@ func (m *Model) jobPane(j *Job, w, h int) []string {
 	}
 	switch s.state {
 	case Running:
-		badge = m.spin() + " " + sDim.Render(ui.Duration(elapsed.Truncate(time.Second)))
+		badge = "" // the line at the foot says it
 	case Waiting:
 		badge = sAmber.Bold(true).Render("● needs you")
 		if s.stage == workspace.StageSync {
@@ -543,6 +573,10 @@ func (m *Model) jobPane(j *Job, w, h int) []string {
 		case j.Kind == KindFlow && s.stage == workspace.StagePlan:
 			what = "plan saved"
 		}
+		if j.Kind == KindFlow && s.stage == "" {
+			badge = sFaint.Render("not started")
+			break
+		}
 		if what == "not moved" {
 			badge = sAmber.Render("! " + what)
 			break
@@ -551,17 +585,22 @@ func (m *Model) jobPane(j *Job, w, h int) []string {
 	case Failed:
 		badge = sRed.Render("✗ failed")
 	}
-	top := []string{"", spread(" "+sTitle.Render(m.addr(s.title)), badge+" ", w)}
+	top := []string{"", spread("  "+sTitle.Render(m.addr(s.title)), badge+" ", w)}
 	if j.Kind == KindFlow {
-		top = append(top, m.tracker(s))
+		top = append(top, m.tracker(s, w))
 	}
 
 	bottom := m.bottom(j, s, w)
 	room := h - len(top) - len(bottom) - 1
 	shown := min(m.reveal[j], len(s.lines))
+	live := lastLive(s)
 	var body []string
 	folded := false
-	for _, l := range s.lines[:shown] {
+	for i, l := range s.lines[:shown] {
+		born := -fadeFrames
+		if b := m.born[j]; i < len(b) {
+			born = b[i]
+		}
 		if l.kind == kSection {
 			folded = l.folded != nil && !m.showAll
 			if folded {
@@ -571,18 +610,34 @@ func (m *Model) jobPane(j *Job, w, h int) []string {
 				body = append(body, m.renderLine(*l.folded, w)...)
 			}
 		}
-		if !folded {
-			body = append(body, m.renderLine(l, w)...)
+		if !folded && i != live { // the live step is the line at the foot
+			body = append(body, m.fade(m.renderLine(l, w), born)...)
 		}
 	}
-	if len(body) > room {
-		body = body[len(body)-max(room, 0):]
-	}
-	out := append(top, body...)
+	room = max(room, 0)
+	m.page = room
+	m.scroll = min(m.scroll, max(len(body)-room, 0))
+	end := len(body) - m.scroll
+	from := max(end-room, 0)
+	m.above = from
+	out := append(top, body[from:end]...)
 	for len(out) < h-len(bottom) {
 		out = append(out, "")
 	}
 	return append(out, bottom...)
+}
+
+// lastLive is the newest step still under way, or -1.
+func lastLive(s snapshot) int {
+	if s.state != Running {
+		return -1
+	}
+	for i := len(s.lines) - 1; i >= 0; i-- {
+		if s.lines[i].kind == kLive {
+			return i
+		}
+	}
+	return -1
 }
 
 func (m *Model) renderLine(l line, w int) []string {
@@ -602,11 +657,11 @@ func (m *Model) renderLine(l line, w int) []string {
 	}
 	switch l.kind {
 	case kSection:
-		return []string{"", " " + sFaint.Render("── ") + sSection.Render(l.label) + " " + sFaint.Render(strings.Repeat("─", max(3, min(w-8, 52)-lipgloss.Width(l.label))))}
+		return []string{"", "  " + sStrong.Render(l.label)}
 	case kRow:
 		return withValue("  "+mark(l.mark)+"  "+padR(l.label, labelW), valueStyle(l.mark), l.value)
 	case kLine:
-		return withValue("     "+sDim.Render(padR(l.label, labelW)), lipgloss.NewStyle(), l.value)
+		return withValue("     "+sFaint.Render(padR(l.label, labelW)), sDim, l.value)
 	case kNote:
 		var out []string
 		for i, part := range wrap(l.value, w-6) {
@@ -624,7 +679,7 @@ func (m *Model) renderLine(l line, w int) []string {
 		}
 		return out
 	case kAnswer:
-		return []string{"  " + sAqua.Render("❯") + "  " + sDim.Render(l.label) + "  " + sAqua.Bold(true).Render(l.value)}
+		return []string{"  " + sAccent.Render("❯") + "  " + sDim.Render(l.label) + "  " + sTitle.Render(l.value)}
 	case kGone:
 		return nil
 	case kLive:
@@ -639,16 +694,24 @@ func (m *Model) bottom(j *Job, s snapshot, w int) []string {
 	if p := s.prompt; p != nil {
 		return m.promptBox(p, w)
 	}
-	switch s.state {
-	case Running:
-		elapsed := ui.Duration(time.Since(s.started).Truncate(time.Second))
-		line := " " + m.spin() + " " + shimmer(phrase(j.Kind, m.frame)+"…", m.frame)
-		if s.status != "" {
-			line += "  " + sDim.Render(s.status)
-		}
-		return []string{fit(spread(line, sFaint.Render(elapsed)+" ", w), w)}
+	if s.state != Running {
+		return nil
 	}
-	return nil
+	elapsed := ui.Duration(time.Since(s.started).Truncate(time.Second))
+	what, status := phrase(j.Kind, m.frame), s.status
+	if i := lastLive(s); i >= 0 {
+		what, status = s.lines[i].label, s.lines[i].value
+	}
+	line := "  " + m.pulse() + " " + m.glow(m.addr(what)) + "  "
+	if t, ok := share(status); ok {
+		line += bar(t, 16) + "  "
+	}
+	line += sDim.Render(m.addr(status))
+	if time.Since(s.started) < time.Second {
+		elapsed = ""
+	}
+	right := sFaint.Render(elapsed) + " "
+	return []string{"", fit(line, w-lipgloss.Width(right)-1) + " " + right, ""}
 }
 
 func (m *Model) promptBox(p *prompt, w int) []string {
@@ -657,13 +720,16 @@ func (m *Model) promptBox(p *prompt, w int) []string {
 		in = &input{}
 		m.inputs[p] = in
 	}
-	inner := max(w-6, 20)
+	inner := max(w-8, 20)
 	var c []string
-	title, border := sTitle, cTeal
+	title, border := sTitle, cAccent
 	if p.final {
 		title, border = sFinal, cFinal
 	}
-	c = append(c, title.Render(m.addr(p.question)))
+	for _, l := range wrap(m.addr(p.question), inner) {
+		c = append(c, title.Render(l))
+	}
+	hint := p.hint
 	if len(p.options) > 0 {
 		lw := 0
 		for _, o := range p.options {
@@ -679,9 +745,9 @@ func (m *Model) promptBox(p *prompt, w int) []string {
 		for i := from; i < to; i++ {
 			o := p.options[i]
 			cur, label := "  ", padR(o.Label, lw)
-			key := sDim.Render(strconv.Itoa(i + 1))
+			key := sFaint.Render(strconv.Itoa(i + 1))
 			if i == in.cursor {
-				cur, label, key = sCursor.Render("❯ "), sCursor.Render(label), sKey.Render(strconv.Itoa(i+1))
+				cur, label, key = sStrong.Render("❯ "), sStrong.Render(label), sStrong.Render(strconv.Itoa(i+1))
 			}
 			mk := ""
 			if o.Mark == ui.Warn || o.Mark == ui.Fail {
@@ -693,32 +759,67 @@ func (m *Model) promptBox(p *prompt, w int) []string {
 			c = append(c, sFaint.Render(fmt.Sprintf("   %d more, ↑↓ to see them", len(p.options)-(to-from))))
 		}
 	} else {
-		caret := sAqua.Render("█")
-		if (m.frame/6)%2 == 1 {
-			caret = " "
+		arrow := sStrong
+		if p.final {
+			arrow = sFinal
 		}
-		text := MaskSecrets(string(in.text))
-		if lipgloss.Width(text) > inner-4 {
-			text = "…" + ansi.TruncateLeft(text, lipgloss.Width(text)-(inner-5), "")
-		}
-		c = append(c, title.Render("› ")+text+caret)
-		for _, l := range wrap(m.addr(p.hint), inner) {
-			c = append(c, sDim.Render(l))
-		}
+		c = append(c, arrow.Render("❯ ")+m.typed(in, inner-3))
 	}
 	bs := lipgloss.RoundedBorder()
 	if p.final {
 		bs = lipgloss.ThickBorder()
 	}
 	box := lipgloss.NewStyle().Border(bs).BorderForeground(border).Padding(0, 1).Width(inner + 2)
-	return append(strings.Split(box.Render(strings.Join(c, "\n")), "\n"), "")
+	out := []string{""}
+	for _, l := range strings.Split(box.Render(strings.Join(c, "\n")), "\n") {
+		out = append(out, "  "+l)
+	}
+	if hint != "" {
+		for _, l := range wrap(m.addr(hint), inner) {
+			out = append(out, "    "+sFaint.Render(l))
+		}
+	}
+	return append(out, "")
+}
+
+// typed is the answer so far with the caret in it, at most w cells. A
+// password in it is hidden whole, and the caret never splits it, so no part
+// of it shows.
+func (m *Model) typed(in *input, w int) string {
+	text := []rune(MaskSecrets(string(in.text)))
+	pos := min(in.pos, len(in.text))
+	if string(text) != string(in.text) {
+		same := 0
+		for same < len(text) && same < len(in.text) && text[same] == in.text[same] {
+			same++
+		}
+		if pos > same {
+			// Past the hidden part, count from the end; in it, stand after it.
+			pos = max(len(text)-(len(in.text)-pos), same)
+		}
+	}
+	pos = min(max(pos, 0), len(text))
+	under := " "
+	rest := ""
+	if pos < len(text) {
+		under, rest = string(text[pos]), string(text[pos+1:])
+	}
+	caret := lipgloss.NewStyle().Reverse(true).Render(under)
+	if !m.still && phase(m.frame, 20) >= 12 {
+		caret = under
+	}
+	before := string(text[:pos])
+	if over := lipgloss.Width(before) - (w - 2); over > 0 {
+		before = "…" + ansi.TruncateLeft(before, over+1, "")
+	}
+	return ansi.Truncate(before+caret+rest, w, "…")
 }
 
 // partPane shows a part of the move that another terminal, or an earlier
 // run, saved. It follows the file as that run saves.
 func (m *Model) partPane(p workspace.Part, w int) []string {
 	s := snapshot{title: p.Source.Label(), stage: p.Stage, state: Done}
-	out := []string{"", spread(" "+sTitle.Render(p.Source.Label()), sDim.Render("saved "+ago(p.Updated))+" ", w), m.tracker(s), ""}
+	out := []string{"", spread("  "+sTitle.Render(p.Source.Label()), sDim.Render("saved "+ago(p.Updated))+" ", w), m.tracker(s, w), ""}
 	row := func(label, v string) {
 		out = append(out, m.renderLine(line{kind: kRow, mark: ui.Item, label: label, value: v}, w)...)
 	}
@@ -742,11 +843,20 @@ func (m *Model) partPane(p workspace.Part, w int) []string {
 		}
 		row("Checks", fmt.Sprintf("%d passed, %d to look at, %d blocking", pass, warn, fail))
 	}
+	if r := p.Run; r != nil {
+		// How the last run ended, and what it may have left on the source.
+		if r.Error != "" {
+			out = append(out, m.renderLine(line{kind: kRow, mark: ui.Fail, label: "Last run", value: firstLine(r.Error)}, w)...)
+		}
+		for _, l := range r.SourceLeft {
+			out = append(out, m.renderLine(line{kind: kRow, mark: ui.Warn, label: "On the source", value: l}, w)...)
+		}
+	}
 	if p.Next != "" {
 		out = append(out, "")
 		out = append(out, m.renderLine(line{kind: kText, value: p.Next}, w)...)
 	}
-	out = append(out, "", " "+sFaint.Render("Saved by another run, in "+filepath.Base(workspace.Path(m.o.Dir))+"."))
+	out = append(out, "", "  "+sFaint.Render("Saved by another run, in "+filepath.Base(workspace.Path(m.o.Dir))+"."))
 	return out
 }
 

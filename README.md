@@ -56,7 +56,8 @@ komolos-agent --ready aws-lagos        # can your AWS account run servers in Lag
 - **It keeps no secrets.** A password is used for the run only. It is never on
   a command line, in a file, on the screen or in an error.
 - **It phones nobody.** No tracking, no licence check, no updates by itself.
-- **It leaves nothing behind.** One file, no service, no background process.
+- **It leaves nothing behind.** The move's own files and a note that you
+  accepted the terms. No service, no background process.
 - **Nothing connects in.** You run it from inside your network.
 
 ## Read more
@@ -74,3 +75,4 @@ komolos-agent --ready aws-lagos        # can your AWS account run servers in Lag
 
 Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 Licensed under the [Apache License 2.0](LICENSE).
+Please read the [terms of use](TERMS.md) and the [privacy notice](PRIVACY.md).

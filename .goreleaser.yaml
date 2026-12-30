@@ -37,6 +37,8 @@ archives:
         strip_parent: true
       - LICENSE
       - NOTICE
+      - TERMS.md
+      - PRIVACY.md
       - README.md
 
 checksum:

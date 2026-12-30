@@ -31,6 +31,11 @@ type harness struct {
 
 func newHarness(t *testing.T, run func(ctx context.Context, j *Job, c *sessions.Choice) error) *harness {
 	t.Helper()
+	// Faults caused on purpose are written here, not to the real folder.
+	dir := t.TempDir()
+	for _, k := range []string{"TMP", "TEMP", "TMPDIR"} {
+		t.Setenv(k, dir)
+	}
 	h := &harness{t: t, msgs: make(chan tea.Msg, 32)}
 	h.m = New(context.Background(), Options{
 		Version: "test", Dir: "move", NoAnimation: true,
@@ -41,7 +46,9 @@ func newHarness(t *testing.T, run func(ctx context.Context, j *Job, c *sessions.
 	h.m.SetSend(func(msg tea.Msg) { h.msgs <- msg })
 	h.m.Update(tea.WindowSizeMsg{Width: 110, Height: 34})
 	h.m.Init()
-	h.deliver()
+	for n := 0; h.m.report == nil && n < 10; n++ {
+		h.deliver()
+	}
 	if h.m.report == nil {
 		t.Fatal("logins not read")
 	}
@@ -282,7 +289,7 @@ func TestDoneStagesFold(t *testing.T) {
 // What another terminal saves shows in the jobs panel and can be opened.
 func TestPartsSavedElsewhereShow(t *testing.T) {
 	h := newHarness(t, func(context.Context, *Job, *sessions.Choice) error { return nil })
-	h.m.Update(loadedMsg{&workspace.State{Parts: []workspace.Part{{
+	h.m.Update(loadedMsg{s: &workspace.State{Parts: []workspace.Part{{
 		ID: "other1", Stage: workspace.StageChecks, Updated: time.Now(),
 		Source: workspace.Source{Kind: "database", Database: "mysql://shop@db9:3306/orders"},
 		Checks: nil, Next: "Copy is not in this build yet.",
@@ -388,15 +395,4 @@ func TestScreenStaysOpen(t *testing.T) {
 		t.Fatalf("%d jobs running, want 1", n)
 	}
 	check("job running")
-}
-
-func TestShadeRepeats(t *testing.T) {
-	n := len(gradient)
-	for f := 0; f < 3000; f++ {
-		for i := 0; i < 30; i++ {
-			if shade(i, f) != shade(i, f%n) || shade(i+1, f+1) != shade(i, f) {
-				t.Fatalf("letter %d at frame %d has the wrong colour", i, f)
-			}
-		}
-	}
 }

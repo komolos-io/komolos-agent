@@ -25,7 +25,7 @@ func TestWriteYAML(t *testing.T) {
 		t.Fatal("password in komolos.yaml")
 	}
 	for _, want := range []string{
-		"schema_version: \"0.2\"\n",
+		"schema_version: \"0.3\"\n",
 		"parts:\n  - id: \"a1b2c3\"\n",
 		"    stage: \"plan\"\n",
 		"    source:\n      kind: \"database\"\n      hosts:\n        - \"db1\"\n      database: \"postgresql://app@db1:5432/shop\"\n",

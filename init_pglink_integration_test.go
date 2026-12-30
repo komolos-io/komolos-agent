@@ -41,7 +41,7 @@ func TestServerCopyCertificate(t *testing.T) {
 	}
 
 	// The wrong file first, then the right one: moved.
-	out, part = itRun(t, src, dst, named+"\n1\n1\n"+dst+"\n\n/nowhere/ca.crt\n2\n"+ca+"\n"+itDB+"\ncutover "+itDB+"\n")
+	out, part = itRun(t, src, dst, named+"\n1\n1\n"+dst+"\n\n/nowhere/ca.crt\n2\n"+ca+"\n2\n"+itDB+"\ncutover "+itDB+"\n")
 	if !strings.Contains(out, "there is no CA certificate at /nowhere/ca.crt") || !strings.Contains(out, "certificate and name are checked") {
 		t.Error("the check is not shown")
 	}

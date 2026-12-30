@@ -161,6 +161,10 @@ func (f *flow) runPostgres(src, dst dbcheck.Side, createDB bool, checked string)
 	}
 	f.t.Text("Don't change the source's tables until the move is done. Its rows can change.")
 	f.t.Text("Every statement, with its undo, is in " + workspace.Path(f.dir) + ".")
+	if !confirmMove(f.t, db) {
+		return f.stop("Not started. Nothing was changed.")
+	}
+	confirmed := time.Now().UTC()
 	if f.ask("Type "+db+" to start", "anything else stops here, with nothing changed") != db {
 		return f.stop("Not started. Nothing was changed.")
 	}
@@ -182,7 +186,7 @@ func (f *flow) runPostgres(src, dst dbcheck.Side, createDB bool, checked string)
 	}
 
 	started := time.Now().UTC()
-	run := &workspace.Run{ID: id, Owner: owner, Started: started, Result: "failed", Endpoint: endpoint}
+	run := &workspace.Run{ID: id, Owner: owner, Started: started, Result: "failed", Endpoint: endpoint, Confirmed: confirmed}
 	f.part.Run = run
 	record := func(stage string, c *pglive.Copy) error {
 		if c != nil {
@@ -193,6 +197,7 @@ func (f *flow) runPostgres(src, dst dbcheck.Side, createDB bool, checked string)
 	}
 	// ended records a run that did not move the database, with its report.
 	ended := func(stage string, c *pglive.Copy, err error) {
+		run.Error = ""
 		if err != nil {
 			run.Error = err.Error()
 		}
@@ -206,11 +211,20 @@ func (f *flow) runPostgres(src, dst dbcheck.Side, createDB bool, checked string)
 		_ = f.save(stage)
 	}
 
+	// Saved before the first change and taken back when the run ends: if this
+	// program is killed or the machine loses power, the file says what to look
+	// for on the source.
+	run.Error = "the program ended before the move did"
+	run.SourceLeft = []string{"a temporary login (komolos_repl) and change stream (komolos_pub) may be left on " + db + ". The plan has the statements that remove them."}
+	if err := record(workspace.StagePlan, nil); err != nil {
+		return err
+	}
+
 	if createDB {
 		l := f.t.Start("Destination", "creating database "+db)
 		if err := createDatabase(f.ctx, dst.Target, db); err != nil {
 			l.Done(ui.Fail, firstLine(err.Error()))
-			run.Error = err.Error()
+			run.Error, run.SourceLeft = err.Error(), nil
 			_ = record(workspace.StagePlan, nil)
 			return f.stop("Nothing was changed on the source.")
 		}
@@ -233,7 +247,7 @@ func (f *flow) runPostgres(src, dst dbcheck.Side, createDB bool, checked string)
 	}
 	if err != nil {
 		l.Done(ui.Fail, firstLine(checkError(err).Error()))
-		run.Error = checkError(err).Error()
+		run.Error, run.SourceLeft = checkError(err).Error(), nil
 		_ = record(workspace.StagePlan, nil)
 		return f.stop("Nothing was changed on the source.")
 	}
@@ -245,12 +259,25 @@ func (f *flow) runPostgres(src, dst dbcheck.Side, createDB bool, checked string)
 		}
 	}
 
+	// From here the source is changed, so a fault in this program undoes the
+	// copy before it goes any further up.
+	paused, undone := false, false
+	defer func() {
+		if v := recover(); v != nil {
+			if !undone {
+				run.SourceLeft = f.undoCopy(c, srcConn, paused && !c.CutoverDone)
+				ended(f.part.Stage, c, fmt.Errorf("stopped by a fault in komolos: %v", v))
+			}
+			panic(v)
+		}
+	}()
+
 	if err := g.during(f.ctx, c.Sync); err != nil {
 		err = interrupted(err)
 		if err.Error() != failed {
 			f.t.Note(ui.Fail, err.Error())
 		}
-		f.undoCopy(c, srcConn, false)
+		run.SourceLeft, undone = f.undoCopy(c, srcConn, false), true
 		ended(workspace.StagePlan, c, err)
 		return f.stop("Stopped. The source is as it was. Empty " + db + " on the destination before you start again.")
 	}
@@ -263,30 +290,38 @@ func (f *flow) runPostgres(src, dst dbcheck.Side, createDB bool, checked string)
 	f.t.Section("Cut over")
 	switch f.cutoverGate(c, g, db) {
 	case gateAbort:
-		f.undoCopy(c, srcConn, false)
+		run.SourceLeft, undone = f.undoCopy(c, srcConn, false), true
 		run.Result = "stopped"
 		ended(workspace.StageSync, c, nil)
 		return f.stop("Not cut over. The source takes writes as before. Empty " + db + " on the destination before you start again.")
 	case gateInterrupted:
 		f.t.Note(ui.Fail, "stopped at the cutover question: interrupted (Ctrl-C), or no more input")
-		f.undoCopy(c, srcConn, false)
+		run.SourceLeft, undone = f.undoCopy(c, srcConn, false), true
 		run.Result = "stopped"
 		ended(workspace.StageSync, c, errors.New("interrupted at the cutover question"))
 		return f.stop("Not cut over. The source takes writes as before.")
 	}
 	run.StructureAtCutover = g.now.Fingerprint()
 
-	paused := false
+	undo := "ALTER DATABASE " + pglive.QuoteIdent(db) + " RESET default_transaction_read_only;"
+	// Saved before writes pause, for the same reason as above.
+	run.SourceLeft = append(run.SourceLeft, db+" may be read-only on the source. Undo: "+undo)
+	if err := record(workspace.StageSync, c); err != nil {
+		run.SourceLeft, undone = f.undoCopy(c, srcConn, false), true
+		return err
+	}
 	pause := pglive.Step{Label: "Pause writes", Status: "making " + db + " read-only on the source",
 		Run: func(ctx context.Context, l ui.Progress) (string, error) {
 			at, err := srcConn.Query(ctx, "SELECT statement_timestamp()")
 			if err != nil {
 				return "", err
 			}
+			// Set first: if the answer is lost on the way, the pause may still
+			// have been made, and undoing one that was not does no harm.
+			paused = true
 			if err := srcConn.Exec(ctx, pglive.SQLPauseWrites); err != nil {
 				return "", err
 			}
-			paused = true
 			if err := srcConn.Exec(ctx, pglive.SQLEndSessions); err != nil {
 				return "", err
 			}
@@ -316,7 +351,7 @@ func (f *flow) runPostgres(src, dst dbcheck.Side, createDB bool, checked string)
 		if s := cutoverError(err).Error(); s != failed {
 			f.t.Note(ui.Fail, s)
 		}
-		f.undoCopy(c, srcConn, paused && !c.CutoverDone)
+		run.SourceLeft, undone = f.undoCopy(c, srcConn, paused && !c.CutoverDone), true
 		ended(workspace.StageSync, c, cutoverError(err))
 		if c.CutoverDone {
 			return f.stop("The destination is open, but checking it did not finish.")
@@ -324,7 +359,8 @@ func (f *flow) runPostgres(src, dst dbcheck.Side, createDB bool, checked string)
 		return f.stop("Not cut over. The source takes writes as before.")
 	}
 
-	undo := "ALTER DATABASE " + pglive.QuoteIdent(db) + " RESET default_transaction_read_only;"
+	undone = true // the move is made: a fault from here on does not take it back
+	run.Error = ""
 	run.SourceLeft = []string{db + " is read-only on the source, kept as the fallback. Undo: " + undo}
 	if err := c.Cleanup(); err != nil {
 		f.t.Note(ui.Warn, err.Error())
@@ -523,23 +559,28 @@ func createDatabase(ctx context.Context, t dbcheck.Target, db string) error {
 
 // undoCopy removes what the copy made: the subscription, then the
 // publication and role on the source. With resume it first lets the source
-// take writes again. It runs even after an interrupt.
-func (f *flow) undoCopy(c *pglive.Copy, src pgConn, resume bool) {
+// take writes again. It runs even after an interrupt, and returns what it
+// could not undo.
+func (f *flow) undoCopy(c *pglive.Copy, src pgConn, resume bool) (left []string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	if resume {
 		if err := src.Exec(ctx, pglive.SQLResumeWrites); err != nil {
-			f.t.Note(ui.Fail, "Writes are still paused on the source. Run there: ALTER DATABASE "+pglive.QuoteIdent(c.Database)+" RESET default_transaction_read_only;")
+			s := "Writes are still paused on the source. Run there: ALTER DATABASE " + pglive.QuoteIdent(c.Database) + " RESET default_transaction_read_only;"
+			left = append(left, s)
+			f.t.Note(ui.Fail, s)
 		} else {
 			f.t.Row(ui.OK, "Source", "takes writes again")
 		}
 	}
 	c.DropSubscription()
 	if err := c.Cleanup(); err != nil {
+		left = append(left, err.Error())
 		f.t.Note(ui.Warn, err.Error())
 	} else {
 		f.t.Row(ui.OK, "Source", "temporary login and change stream removed")
 	}
+	return left
 }
 
 // connOptions carries the source's TLS mode into the subscription's
