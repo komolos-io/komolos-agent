@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -57,19 +58,19 @@ func itPSQL(t *testing.T, server, db, sql string) string {
 // database of that name on the destination, so the run creates it.
 func itSetup(t *testing.T, src, dst string) {
 	for _, s := range []string{src, dst} {
-		itPSQL(t, s, "postgres", "DROP DATABASE IF EXISTS "+itDB+" WITH (FORCE)")
+		itPSQL(t, s, "postgres", "DROP DATABASE IF EXISTS "+itDB)
 	}
 	itPSQL(t, src, "postgres", "CREATE DATABASE "+itDB)
 	itPSQL(t, src, itDB, `CREATE TABLE customers (id serial PRIMARY KEY, name text NOT NULL);
 CREATE TABLE orders (id bigserial PRIMARY KEY, customer_id int REFERENCES customers(id), total numeric(12,2), note text);
 CREATE SCHEMA billing;
-CREATE TABLE billing.invoices (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), order_id bigint, amount numeric);
+CREATE TABLE billing.invoices (id uuid PRIMARY KEY DEFAULT md5(random()::text || random()::text || clock_timestamp()::text)::uuid, order_id bigint, amount numeric);
 INSERT INTO customers(name) SELECT 'c'||g FROM generate_series(1,2000) g;
 INSERT INTO orders(customer_id,total,note) SELECT 1+(g%2000), g*1.5, repeat('x',200) FROM generate_series(1,200000) g;
 INSERT INTO billing.invoices(order_id,amount) SELECT g, g FROM generate_series(1,10000) g`)
 	t.Cleanup(func() {
 		for _, s := range []string{src, dst} {
-			_, _ = exec.Command("psql", "-X", "-w", "-d", s+"/postgres", "-c", "DROP DATABASE IF EXISTS "+itDB+" WITH (FORCE)").CombinedOutput()
+			_, _ = exec.Command("psql", "-X", "-w", "-d", s+"/postgres", "-c", "DROP DATABASE IF EXISTS "+itDB).CombinedOutput()
 		}
 	})
 }
@@ -134,8 +135,11 @@ func TestServerCopy(t *testing.T) {
 	wg.Wait()
 	t.Logf("writer: %d writes, %d refused", ok.Load(), failed.Load())
 
-	if !strings.Contains(out, "rows match") || part.Stage != workspace.StageCutover || part.Run == nil || part.Run.Result != "moved" || part.Run.Verified != "match" || len(part.Run.ID) != 8 || !strings.Contains(part.Run.Owner, "@") {
+	if !strings.Contains(out, "every row of 3 tables is the same") || part.Run.Verdict != "PASS" || part.Stage != workspace.StageCutover || part.Run == nil || part.Run.Result != "moved" || part.Run.Verified != "match" || len(part.Run.ID) != 8 || !strings.Contains(part.Run.Owner, "@") {
 		t.Fatalf("not moved: stage %s run %+v", part.Stage, part.Run)
+	}
+	if part.Run.StructureAtStart == "" || part.Run.StructureAtStart != part.Run.StructureAtCutover || part.Run.Report == "" {
+		t.Errorf("no evidence kept: %+v", part.Run)
 	}
 	if ok.Load() == 0 || failed.Load() == 0 {
 		t.Errorf("the writer should have written during the copy and been refused after the pause: %d, %d", ok.Load(), failed.Load())
@@ -204,13 +208,12 @@ func TestServerCopyDeclined(t *testing.T) {
 	if n := strings.Count(out, "is not \"cutover "+itDB+"\" or abort"); n != 3 {
 		t.Errorf("%d refusals, want 3", n)
 	}
-	if n := strings.Count(out, "Type cutover "+itDB+" to cut over"); n != 5 {
+	if n := strings.Count(out, "Type cutover "+itDB); n != 5 {
 		t.Errorf("asked %d times, want 5 (with the copy still running each time)", n)
 	}
-	for _, want := range []string{"replication", "destination write", "test write accepted", "run lease", "publication held by run " + part.Run.ID} {
-		if !strings.Contains(out, want) {
-			t.Errorf("pre-flight lacks %q", want)
-		}
+	// What passed is one line, each time it is asked.
+	if n := strings.Count(out, "in sync, same structure, 3 tables"); n != 5 {
+		t.Errorf("both sides checked %d times, want 5", n)
 	}
 	if ro := itPSQL(t, src, itDB, "SHOW default_transaction_read_only"); ro != "off" {
 		t.Errorf("source read-only: %s", ro)
@@ -292,7 +295,7 @@ func TestServerCopyHeldBack(t *testing.T) {
 	if !strings.Contains(s, "Not cut over: a check above failed") {
 		t.Error("the exact answer was not refused while held back")
 	}
-	if n := strings.Count(s, "Type "+want+" to cut over"); n != 2 {
+	if n := strings.Count(s, "Type "+want); n != 2 {
 		t.Errorf("final question asked %d times, want 2 (before and after the check failed)", n)
 	}
 	if f.part.Run.Result != "stopped" {
@@ -301,5 +304,156 @@ func TestServerCopyHeldBack(t *testing.T) {
 	if ro := itPSQL(t, src, itDB, "SHOW default_transaction_read_only"); ro != "off" {
 		t.Errorf("source read-only: %s", ro)
 	}
+	itLeftovers(t, src, dst)
+}
+
+// itSteps runs the move with the answers in lines, and hook before each is
+// read, counted from 0. It returns the screen, the part and the report.
+func itSteps(t *testing.T, lines []string, hook func(i int)) (string, *workspace.Part, string) {
+	t.Helper()
+	var out bytes.Buffer
+	in := bufio.NewReader(&lineReader{lines: lines, hook: hook})
+	f := &flow{stages: realStages, ctx: context.Background(), t: newLineTerm(ui.Plain(&out), in), in: in,
+		dir: t.TempDir(), part: workspace.NewPart(time.Now())}
+	if err := f.next(&sessions.Choice{Kind: "database"}); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	t.Log("\n" + out.String())
+	var report []byte
+	if f.part.Run != nil && f.part.Run.Report != "" {
+		report, _ = os.ReadFile(filepath.Join(f.dir, f.part.Run.Report))
+	}
+	return out.String(), f.part, string(report)
+}
+
+func itWritable(t *testing.T, src string) {
+	t.Helper()
+	if ro := itPSQL(t, src, itDB, "SHOW default_transaction_read_only"); ro != "off" {
+		t.Errorf("source read-only: %s", ro)
+	}
+}
+
+// A row that differs ends the cutover: the destination is not opened and the
+// source takes writes again.
+func TestServerCopyRowsDiffer(t *testing.T) {
+	src, dst := itServers(t)
+	itSetup(t, src, dst)
+	want := "cutover " + itDB
+	out, part, report := itSteps(t, []string{src + "/" + itDB, "1", "1", dst, "", itDB, want}, func(i int) {
+		if i == 6 {
+			itPSQL(t, dst, itDB, "UPDATE orders SET note = 'not what the source has' WHERE id = 777")
+		}
+	})
+	if !strings.Contains(out, "the destination does not match") || !strings.Contains(out, "public.orders (same number of rows, different content)") || !strings.Contains(out, "The source takes writes as before") {
+		t.Errorf("not refused")
+	}
+	if part.Run.Result != "failed" || part.Run.Verdict != "FAIL" || !strings.Contains(report, "**Not moved.** Check: FAIL.") || !strings.Contains(report, "| public.orders | every row | 200000 | 200000 | NO |") {
+		t.Errorf("run %+v\n%s", part.Run, report)
+	}
+	itWritable(t, src)
+	itPSQL(t, src, itDB, "INSERT INTO customers(name) VALUES ('after')")
+	itLeftovers(t, src, dst)
+}
+
+// A table made on the source after the copy began is not being copied, so
+// the cutover is held back until it is gone or the move starts again.
+func TestServerCopyNewTableHoldsBack(t *testing.T) {
+	src, dst := itServers(t)
+	itSetup(t, src, dst)
+	want := "cutover " + itDB
+	out, part, report := itSteps(t, []string{src + "/" + itDB, "1", "1", dst, "", itDB, "", want, "abort"}, func(i int) {
+		if i == 6 {
+			itPSQL(t, src, itDB, "CREATE TABLE late (id int PRIMARY KEY)")
+		}
+	})
+	for _, s := range []string{"Cutover is held back", "changed since the copy began: public.late added", "missing: public.late", "not being copied: public.late", "Not cut over: a check above failed"} {
+		if !strings.Contains(out, s) {
+			t.Errorf("output lacks %q", s)
+		}
+	}
+	if part.Run.Result != "stopped" || part.Run.Verdict != "FAIL" || !strings.Contains(report, "public.late") {
+		t.Errorf("run %+v\n%s", part.Run, report)
+	}
+	itWritable(t, src)
+	itLeftovers(t, src, dst)
+}
+
+// What the copy cannot bring is said before it starts, and the cutover waits
+// for the stored files. Saved views are filled on the way.
+func TestServerCopyLeftBehind(t *testing.T) {
+	src, dst := itServers(t)
+	itSetup(t, src, dst)
+	itPSQL(t, src, itDB, `CREATE UNLOGGED TABLE cache (k text PRIMARY KEY); INSERT INTO cache VALUES ('a');
+CREATE MATERIALIZED VIEW per_customer AS SELECT customer_id, sum(total) AS total FROM orders GROUP BY 1;
+CREATE MATERIALIZED VIEW best AS SELECT max(total) AS m FROM per_customer; SELECT lo_from_bytea(0, 'hello')`)
+	want := "cutover " + itDB
+	out, part, report := itSteps(t, []string{src + "/" + itDB, "1", "1", dst, "", itDB, want, "", want}, func(i int) {
+		if i == 7 {
+			sh := "pg_dump -w -a -b -T '*.*' -d '" + src + "/" + itDB + "' | psql -X -w -q -d '" + dst + "/" + itDB + "'"
+			if b, err := exec.Command("bash", "-o", "pipefail", "-c", sh).CombinedOutput(); err != nil {
+				t.Errorf("%v: %s", err, b)
+			}
+		}
+	})
+	for _, s := range []string{"Not copied", "large objects", "2 filled", "1 file in the source, 0 in the destination", "Cutover is held back", "arrive empty: public.cache", "Moved " + itDB} {
+		if !strings.Contains(out, s) {
+			t.Errorf("output lacks %q", s)
+		}
+	}
+	if part.Run.Result != "moved" || part.Run.Verdict != "WARNING" || !strings.Contains(report, "## Not copied") || !strings.Contains(report, "| PASS | Stored files | the same on both sides |") {
+		t.Errorf("run %+v\n%s", part.Run, report)
+	}
+	if n := itPSQL(t, dst, itDB, "SELECT m FROM best"); n == "" {
+		t.Error("the saved view is empty")
+	}
+	itLeftovers(t, src, dst)
+	itPSQL(t, src, "postgres", "ALTER DATABASE "+itDB+" RESET default_transaction_read_only")
+}
+
+// Tables that are too large to compare whole are said before the cutover,
+// and a move with one that was only counted is not called fully checked.
+func TestServerCopyNotFullyChecked(t *testing.T) {
+	src, dst := itServers(t)
+	itSetup(t, src, dst)
+	itPSQL(t, src, itDB, "CREATE TABLE log (what text); INSERT INTO log SELECT 'l' || g FROM generate_series(1, 5000) g")
+	defer func() { compareLimit = 0 }()
+	compareLimit = 200 << 10
+	out, part, _ := itSteps(t, []string{src + "/" + itDB, "1", "1", dst, "", itDB, "cutover " + itDB}, nil)
+	for _, s := range []string{"only the first and last 10000 of", "public.log only counted", "Not everything could be checked"} {
+		if !strings.Contains(out, s) {
+			t.Errorf("output lacks %q", s)
+		}
+	}
+	if part.Run.Result != "moved-not-fully-checked" || part.Run.Verdict != "NOT CHECKED" {
+		t.Errorf("run %+v", part.Run)
+	}
+	itPSQL(t, src, "postgres", "ALTER DATABASE "+itDB+" RESET default_transaction_read_only")
+}
+
+// A change to the source's tables while it copies stops the copy, which
+// would otherwise wait for ever.
+func TestServerCopyStopsWhenTablesChange(t *testing.T) {
+	src, dst := itServers(t)
+	itSetup(t, src, dst)
+	defer func(d time.Duration) { driftEvery = d }(driftEvery)
+	driftEvery = 100 * time.Millisecond
+	out, part, report := itSteps(t, []string{src + "/" + itDB, "1", "1", dst, "", itDB}, func(i int) {
+		if i == 5 {
+			go func() {
+				for n := 0; n < 200; n++ {
+					o, _ := exec.Command("psql", "-X", "-w", "-At", "-d", src+"/"+itDB, "-c", "SELECT count(*) FROM pg_replication_slots").Output()
+					if strings.TrimSpace(string(o)) != "0" {
+						_ = exec.Command("psql", "-X", "-w", "-d", src+"/"+itDB, "-c", "ALTER TABLE orders ADD COLUMN late int DEFAULT 1").Run()
+						return
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+			}()
+		}
+	})
+	if !strings.Contains(out, "the source's tables changed during the copy: public.orders.late added") || part.Run.Result != "failed" || !strings.Contains(report, "public.orders.late added") {
+		t.Errorf("run %+v\n%s", part.Run, report)
+	}
+	itWritable(t, src)
 	itLeftovers(t, src, dst)
 }

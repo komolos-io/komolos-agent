@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A PostgreSQL move between servers now checks its own work. The structure of
+  the source is read before the copy, while it copies and at the cutover
+  question, and compared with the destination's: tables, columns,
+  constraints, indexes, views, routines, triggers, sequences and their owners,
+  extensions, types and access rules. Anything missing, different or not being
+  copied holds the cutover back. With writes paused, the rows, sequence values
+  and stored files of both sides are compared before the destination opens; a
+  difference undoes the cutover and the source takes writes again. Each check
+  ends as PASS, WARNING, FAIL or NOT CHECKED, and what was not checked never
+  counts as passed.
+- `komolos-report-RUN.md`: every check, the rows compared in each table, the
+  times and what is left to do, after each move and each one that stopped.
+- The guided flow looks for what a move would trip on or leave behind before
+  it starts, as `--precheck postgres` does, and **Check again** goes on after a
+  fix without asking everything again. A table with no key that the app
+  updates or deletes in now stops the move; it would have broken the app.
+- Changing the source's tables while it copies stops the copy and says which.
+- Saved (materialized) views are filled on the destination.
+- [What works today](docs/support.md): what was tried, on what.
+
+### Changed
+
+- Much less on the screen. A stage that is done is one line, `ctrl+o` shows
+  every step, and only what needs a decision is spelled out. The start screen
+  lists what can be moved; `l` lists the cloud logins. The list of jobs shows
+  when there is more than one.
+- Options that only write a plan say so.
+- The README is one page. The details are in `docs/`.
+
 ## v0.3.0 (2026-12-28)
 
 ### Added

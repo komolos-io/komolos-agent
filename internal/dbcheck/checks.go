@@ -14,6 +14,8 @@ const (
 	Warn    Status = "warn"
 	Fail    Status = "fail"
 	Unknown Status = "unknown"
+	// Note is worth knowing and needs nothing done.
+	Note Status = "note"
 )
 
 // Check is one read-only finding with the fix where there is one. A fix
@@ -25,6 +27,8 @@ type Check struct {
 	Detail       string `json:"detail"`
 	Fix          string `json:"fix,omitempty"`
 	SourceChange bool   `json:"source_change,omitempty"`
+	// NotCopied marks something the move works without, and does not bring.
+	NotCopied bool `json:"not_copied,omitempty"`
 }
 
 // Side is one end of a move as read: the target, what answered without
@@ -266,6 +270,7 @@ func Counts(cs []Check) (pass, warn, fail, unknown int) {
 			warn++
 		case Fail:
 			fail++
+		case Note:
 		default:
 			unknown++
 		}

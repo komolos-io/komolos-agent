@@ -231,7 +231,7 @@ func TestInitKubernetesStopsWithoutAnswers(t *testing.T) {
 	for _, input := range []string{"", "shop\n9\n", "shop\n\n"} {
 		f := &fakes{}
 		out, err := run(t, f, kubeChoice(), input)
-		if err != nil || len(f.migrated) != 0 || !strings.Contains(out, "What was chosen so far is in "+filepath.FromSlash("move/komolos.yaml")) {
+		if err != nil || len(f.migrated) != 0 || !strings.Contains(out, "Saved in "+filepath.FromSlash("move/komolos.yaml")) {
 			t.Errorf("input %q: migrated %v, err %v\n%s", input, f.migrated, err, out)
 		}
 	}
@@ -270,7 +270,7 @@ func TestInitServersEverythingToVMs(t *testing.T) {
 	if strings.Join(f.stages, ",") != "choose-source,scope,destination,plan" {
 		t.Errorf("saves %v", f.stages)
 	}
-	for _, s := range []string{`- "web1"`, `- "root@db1:2222"`, `kind: "estate"`, `kind: "vm"`, `host: "vm1 vm2"`, "node agent", "not in this build yet"} {
+	for _, s := range []string{`- "web1"`, `- "root@db1:2222"`, `kind: "estate"`, `kind: "vm"`, `host: "vm1 vm2"`, "node agent", "does not move them yet"} {
 		if !strings.Contains(f.yaml, s) {
 			t.Errorf("komolos.yaml lacks %s:\n%s", s, f.yaml)
 		}
@@ -319,15 +319,15 @@ func TestInitDatabaseToDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(f.stages, ",") != "choose-source,scope,destination,checks,plan" {
+	if strings.Join(f.stages, ",") != "choose-source,scope,destination,checks" {
 		t.Errorf("saves %v\n%s", f.stages, out)
 	}
-	for _, s := range []string{"PostgreSQL 16.4", "CREATE SUBSCRIPTION", "Nothing was changed on either database", "42 tables already exist", "Fix the blocking checks"} {
+	for _, s := range []string{"PostgreSQL 16.4", "Nothing was changed on either database", "42 tables already exist", "Check again"} {
 		if !strings.Contains(out, s) {
 			t.Errorf("output lacks %q:\n%s", s, out)
 		}
 	}
-	for _, s := range []string{`database: "postgresql://app@db1:5432/shop"`, `database: "postgresql://app@db2.onshore:5432/shop"`, `kind: "database"`, "checks:", "plan:"} {
+	for _, s := range []string{`database: "postgresql://app@db1:5432/shop"`, `database: "postgresql://app@db2.onshore:5432/shop"`, `kind: "database"`, "checks:", "plan:", "CREATE SUBSCRIPTION"} {
 		if !strings.Contains(f.yaml, s) {
 			t.Errorf("komolos.yaml lacks %s:\n%s", s, f.yaml)
 		}
@@ -346,16 +346,36 @@ func TestInitDatabaseToDatabase(t *testing.T) {
 	}
 }
 
+// After a fix, the checks run again and nothing is typed twice.
+func TestInitDatabaseChecksAgain(t *testing.T) {
+	tables := "42"
+	f := &fakes{listening: pgListening, dbReplyBy: func(c dbcheck.Command) (string, bool) {
+		out, _ := emptyDest(c)
+		if strings.Contains(strings.Join(c.Args, " "), "db2") {
+			out = strings.Replace(strings.Replace(out, "user_tables\t0", "user_tables\t"+tables, 1), "databases\tpostgres", "databases\tpostgres,shop", 1)
+			tables = "0" // emptied by the time it is read again
+		}
+		return out, true
+	}}
+	out, err := run(t, f, &sessions.Choice{Kind: "database"}, "postgresql://postgres@db1:5432/shop\n1\n1\npostgresql://postgres@db2:5432/shop\n1\n\nno\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(out, "Where is the d") != 2 || strings.Count(out, "42 tables already exist") != 1 || !strings.Contains(out, "Not started. Nothing was changed.") || !strings.Contains(f.yaml, "Ready to run") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
 func TestInitDatabaseWholeServerToNamespace(t *testing.T) {
 	f := &fakes{listening: pgListening, dbReply: map[string]string{"psql": pgOut}}
 	out, err := run(t, f, &sessions.Choice{Kind: "database"}, "db1\n2\n2\n2\nshop-db\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "Start a new PostgreSQL 16.4 in namespace shop-db on lagos") || !strings.Contains(out, "every database on the server") {
+	if !strings.Contains(out, "does not set up the destination database") || strings.Contains(out, "CREATE SUBSCRIPTION") {
 		t.Errorf("output:\n%s", out)
 	}
-	if !strings.Contains(f.yaml, `kind: "server"`) || !strings.Contains(f.yaml, `- "analytics"`) || !strings.Contains(f.yaml, "Starting the destination database is not in this build yet") {
+	if !strings.Contains(f.yaml, `kind: "server"`) || !strings.Contains(f.yaml, `- "analytics"`) || !strings.Contains(f.yaml, "Start a new PostgreSQL 16.4 in namespace shop-db on lagos") || !strings.Contains(f.yaml, "every database on the server") {
 		t.Errorf("komolos.yaml:\n%s", f.yaml)
 	}
 }
@@ -409,7 +429,7 @@ func TestInitDatabaseFoundOnAServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{"Databases found", "PostgreSQL 14.11", "port 5433", "process postgres", "container orders", "Oracle: not moved by this version", "Enter for web1:5433"} {
+	for _, s := range []string{"Databases found", "PostgreSQL 14.11", "port 5433", "container orders", "Oracle  ·  on the host, port 1521  ·  not moved by this version", "Enter for web1:5433"} {
 		if !strings.Contains(out, s) {
 			t.Errorf("output lacks %q:\n%s", s, out)
 		}
@@ -435,12 +455,13 @@ func TestInitServersListDatabasesAsChecks(t *testing.T) {
 	if strings.Join(f.stages, ",") != "choose-source,scope,destination,checks,plan" {
 		t.Errorf("saves %v", f.stages)
 	}
-	for _, s := range []string{"Databases found", "web1, on the host, port 5433", "pick One database on this server", "MySQL and MariaDB live sync are outside v0.4", "Oracle is not moved by this version", "logical replication"} {
+	for _, s := range []string{"Databases found", "PostgreSQL 14.11  ·  on the host, port 5433", "MySQL 8.4", "Oracle  ·  on the host, port 1521  ·  not moved by this version"} {
 		if !strings.Contains(out, s) {
 			t.Errorf("output lacks %q:\n%s", s, out)
 		}
 	}
-	for _, s := range []string{"checks:", `status: "warn"`, `status: "unknown"`} {
+	// What each one rests on, and what to do about it, is in the file.
+	for _, s := range []string{"checks:", `status: "warn"`, `status: "unknown"`, "process postgres", "pick One database on this server", "MySQL and MariaDB moves", "Oracle is not moved by this version"} {
 		if !strings.Contains(f.yaml, s) {
 			t.Errorf("komolos.yaml lacks %s:\n%s", s, f.yaml)
 		}
@@ -468,19 +489,28 @@ func TestInitDatabaseRunAsksFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, s := range []string{
-		"shop does not exist on the destination yet",
-		"Create database shop on db2:5432",
-		"role komolos_repl",
-		"publication komolos_pub",
-		"at cutover only: shop set read-only",
-		`RESET default_transaction_read_only`,
-		"database shop, empty",
-		"you type cutover and the database name",
-		"The destination pulls rows straight from the source at db1:5432",
-		"The copy was not started. Nothing was changed.",
+		"gets shop, its tables, then every row straight from the source",
+		"a temporary login and a change stream, removed at the end",
+		"shop on the source becomes read-only",
+		"Every statement, with its undo, is in",
+		"Type shop to start",
+		"Not started. Nothing was changed.",
 	} {
 		if !strings.Contains(out, s) {
 			t.Errorf("output lacks %q:\n%s", s, out)
+		}
+	}
+	// The file has every statement and its undo before anything runs.
+	for _, s := range []string{
+		"shop does not exist on the destination yet",
+		"Create database shop on db2:5432",
+		"DROP ROLE komolos_repl",
+		"DROP PUBLICATION komolos_pub",
+		"RESET default_transaction_read_only",
+		"you type cutover and the database name",
+	} {
+		if !strings.Contains(f.yaml, s) {
+			t.Errorf("komolos.yaml lacks %q:\n%s", s, f.yaml)
 		}
 	}
 	if opened != 0 {
@@ -521,10 +551,10 @@ func TestRunnable(t *testing.T) {
 		checks   []dbcheck.Check
 		want     string
 	}{
-		"mysql":   {my, my, false, nil, "outside v0.4"},
-		"whole":   {pg, pg, true, nil, "whole server"},
-		"unread":  {pg, unread, false, nil, "psql on this machine"},
-		"failing": {pg, pg, false, fail, "blocking checks"},
+		"mysql":   {my, my, false, nil, "does not run them yet"},
+		"whole":   {pg, pg, true, nil, "one database at a time"},
+		"unread":  {pg, unread, false, nil, "sign in to both databases"},
+		"failing": {pg, pg, false, fail, "Fix what is marked"},
 		"ok":      {pg, pg, false, nil, ""},
 	} {
 		ok, why := runnable(c.src, c.dst, c.whole, c.checks)

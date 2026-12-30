@@ -24,11 +24,10 @@ type Choice struct {
 	Report *Report
 }
 
-// Screen is the Choose source stage in the terminal: signed-in accounts
-// first, then providers not signed in, then on-premises and bare metal
-// (servers and databases the engineer points at). Kubernetes contexts can be
-// picked; cloud accounts are listed but not pickable until Build the move
-// exists. Picking an expired context runs its provider's own sign-in, then
+// Screen is the Choose source stage in the terminal: what can be moved (a
+// database, each Kubernetes context, servers), then on l the cloud logins on
+// this machine, which cannot be picked. c checks each login, r reads them
+// again. Picking an expired context runs its provider's own sign-in, then
 // reads the logins again.
 type Screen struct {
 	UI *ui.UI
@@ -49,7 +48,7 @@ type Screen struct {
 	// SignIn hands the terminal to a provider's CLI and waits for it.
 	SignIn func(ctx context.Context, argv []string) error
 
-	drawn bool
+	drawn, logins bool
 }
 
 type entry struct {
@@ -73,7 +72,7 @@ func (sc *Screen) Run(ctx context.Context) (*Choice, error) {
 		if !sc.Interactive {
 			return nil, nil
 		}
-		sc.UI.Ask("Choose a source", "number, c to check with each provider, r to read again, q to quit")
+		sc.UI.Ask("Choose a source", "number, l for logins, q to quit")
 		line, err := in.ReadString('\n')
 		answer := strings.ToLower(strings.TrimSpace(line))
 		if err != nil && answer == "" {
@@ -83,6 +82,9 @@ func (sc *Screen) Run(ctx context.Context) (*Choice, error) {
 		switch answer {
 		case "q", "quit", "exit":
 			return nil, nil
+		case "l", "logins":
+			sc.logins = !sc.logins
+			continue
 		case "c", "check":
 			r = sc.read(ctx, true)
 			continue
@@ -92,7 +94,7 @@ func (sc *Screen) Run(ctx context.Context) (*Choice, error) {
 		}
 		n, convErr := strconv.Atoi(answer)
 		if convErr != nil || n < 1 || n > len(entries) {
-			sc.UI.Note(ui.Warn, fmt.Sprintf("Type a number from 1 to %d, c, r or q.", len(entries)))
+			sc.UI.Note(ui.Warn, fmt.Sprintf("Type a number from 1 to %d, or q.", len(entries)))
 			continue
 		}
 		e := entries[n-1]
@@ -155,7 +157,8 @@ func (sc *Screen) signIn(ctx context.Context, in *bufio.Reader, argv []string) b
 	return true
 }
 
-// draw prints the screen and returns its entries in number order.
+// draw prints the screen and returns its entries in number order: what can
+// be moved, then, when asked for or when nobody is there to ask, the logins.
 func (sc *Screen) draw(r *Report) []entry {
 	u := sc.UI
 	if !sc.drawn {
@@ -164,31 +167,19 @@ func (sc *Screen) draw(r *Report) []entry {
 	} else {
 		u.Blank()
 	}
-	var ready, needs int
-	for _, s := range r.Sessions {
-		if s.Status.Usable() {
-			ready++
-		} else {
-			needs++
-		}
-	}
-	summary := fmt.Sprintf("%d ready", ready)
-	if needs > 0 {
-		summary += fmt.Sprintf(", %d to sign in", needs)
-	}
-	how := "read from this machine's CLI logins"
-	if r.Checked {
-		how = "checked with each provider's own CLI"
-	}
-	u.KV("Sessions", summary, how)
-
-	// Labels are "Provider  name", lined up across the whole screen.
-	provW, width := 0, 0
+	provW, width := 0, utf8.RuneCountInString("A database")
 	for _, p := range Providers {
 		provW = max(provW, utf8.RuneCountInString(p.Name))
 	}
+	logins := sc.logins || !sc.Interactive || r.Checked
 	for _, s := range r.Sessions {
-		width = max(width, provW+2+utf8.RuneCountInString(s.Name))
+		n := utf8.RuneCountInString(s.Name)
+		if !Pickable(s) {
+			n += provW + 2
+		}
+		if Pickable(s) || logins {
+			width = max(width, n)
+		}
 	}
 	width = min(width, 40)
 	var entries []entry
@@ -197,80 +188,56 @@ func (sc *Screen) draw(r *Report) []entry {
 		u.Choice(strconv.Itoa(len(entries)), mark, label, width, value)
 	}
 
-	u.Section("Signed in")
-	if len(r.Sessions) == 0 {
-		u.Text("No cloud or Kubernetes logins found on this machine.")
-	}
-	// Contexts that can be picked come first, then the cloud accounts,
-	// listed without a number.
-	var clouds int
-	for _, pickable := range []bool{true, false} {
-		for _, s := range r.Sessions {
-			if Pickable(s) != pickable {
-				continue
-			}
+	add(entry{kind: "database"}, ui.Item, "A database", "PostgreSQL")
+	for _, s := range r.Sessions {
+		if Pickable(s) {
 			mark, value := describe(s, r.CollectedAt)
-			label := padRunes(Info(s.Provider).Name, provW+2) + s.Name
-			if pickable {
-				add(entry{kind: "session", session: s}, mark, label, value)
-			} else {
-				clouds++
-				u.Choice("", mark, label, width, value)
-			}
-			if !s.Status.Usable() {
-				detail := s.Detail
-				if !pickable && len(s.SignIn) > 0 {
-					detail = joinDetail(detail, "sign in with "+strings.Join(s.SignIn, " "))
-				}
-				if detail != "" {
-					u.Detail(width, detail)
-				}
+			add(entry{kind: "session", session: s}, mark, s.Name, Info(s.Provider).Name+"  ·  "+value)
+			if !s.Status.Usable() && s.Detail != "" {
+				u.Detail(width, s.Detail)
 			}
 		}
 	}
-	if clouds > 0 {
-		u.Blank()
-		u.Text("Cloud accounts are listed so you can see what this machine reaches.")
-		u.Text("Picking one comes with Build the move, in a later version.")
+	add(entry{kind: "server"}, ui.Item, "Servers", "over SSH, plan only")
+	if !logins {
+		return entries
 	}
 
-	var missing []ProviderState
-	for _, p := range r.Providers {
-		if p.Sessions == 0 && p.ID != Kubernetes {
-			missing = append(missing, p)
+	u.Section("Cloud logins")
+	for _, s := range r.Sessions {
+		if Pickable(s) {
+			continue
+		}
+		mark, value := describe(s, r.CollectedAt)
+		u.Choice("", mark, padRunes(Info(s.Provider).Name, provW+2)+s.Name, width, value)
+		if !s.Status.Usable() {
+			detail := s.Detail
+			if len(s.SignIn) > 0 {
+				detail = joinDetail(detail, "sign in with "+strings.Join(s.SignIn, " "))
+			}
+			if detail != "" {
+				u.Detail(width, detail)
+			}
 		}
 	}
-	if len(missing) > 0 {
-		u.Section("Not signed in")
-		for _, p := range missing {
-			value := "sign in with " + strings.Join(p.SignIn, " ")
+	for _, p := range r.Providers {
+		if p.Sessions == 0 && p.ID != Kubernetes {
+			value := "sign in: " + strings.Join(p.SignIn, " ")
 			if !p.CLIInstalled {
-				value = p.CLI + " CLI not installed"
+				value = p.CLI + " not installed"
 			}
 			u.Choice("", ui.Item, p.Name, width, value)
 		}
 	}
-
-	u.Section("On-premises and bare metal")
-	add(entry{kind: "server"}, ui.Item, "Servers", "Linux servers over SSH, read-only")
-	add(entry{kind: "database"}, ui.Item, "A database", "host or connection string, read-only")
-
-	if len(r.Gaps) > 0 {
-		u.Blank()
-		for _, g := range r.Gaps {
-			u.Note(ui.Warn, Info(g.Provider).Name+": "+g.Detail)
-		}
+	for _, g := range r.Gaps {
+		u.Note(ui.Warn, Info(g.Provider).Name+": "+g.Detail)
 	}
 	u.Blank()
-	switch {
-	case r.Checked:
-		u.Text("Each session was checked with a read-only call through its provider's CLI.")
-	case sc.Interactive:
-		u.Text("Nothing was sent anywhere. Press c to confirm each login with its provider.")
-	default:
-		u.Text("Nothing was sent anywhere. Add --check to confirm each session with its provider.")
+	if r.Checked {
+		u.Text("Each was checked read-only with its provider's own tool. No password or key is shown or stored.")
+	} else {
+		u.Text("Nothing was sent anywhere, and no password or key is shown or stored.")
 	}
-	u.Text("No credentials are copied, shown or stored.")
 	return entries
 }
 

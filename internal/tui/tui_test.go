@@ -118,9 +118,9 @@ func TestAnswersReachTheFlowAndSecretsStayHidden(t *testing.T) {
 		got <- result{addr, k}
 		return nil
 	})
-	// Choose source: the Kubernetes context is 1; the AWS account has no
-	// number; Servers is 2 and A database 3.
-	h.press("3")
+	// Choose source: A database is 1, the Kubernetes context 2, Servers 3;
+	// the AWS account has no number.
+	h.press("1")
 	j := h.m.focus.job
 	if j == nil {
 		t.Fatal("no job opened")
@@ -161,9 +161,9 @@ func TestJobsRunSideBySide(t *testing.T) {
 		j.Ask("Where is the database?", "")
 		return nil
 	})
-	h.press("2") // Servers: runs in the background
+	h.press("3") // Servers: runs in the background
 	servers := h.m.focus.job
-	h.press("esc", "3") // back to Choose source, then a database
+	h.press("esc", "1") // back to Choose source, then a database
 	db := h.m.focus.job
 	h.waitPrompt(db)
 	running, waiting := h.m.busy()
@@ -204,7 +204,7 @@ func TestQuitAsksAgainWhileJobsRun(t *testing.T) {
 		j.Ask("Where?", "")
 		return nil
 	})
-	h.press("3")
+	h.press("1")
 	h.waitPrompt(h.m.focus.job)
 	h.press("esc")
 	if _, cmd := h.m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")}); cmd != nil {
@@ -231,7 +231,7 @@ func TestQWhileTypingIsALetter(t *testing.T) {
 		got <- j.Ask("Which servers?", "")
 		return nil
 	})
-	h.press("2")
+	h.press("3")
 	h.waitPrompt(h.m.focus.job)
 	h.press("q", "a", "enter")
 	if s := <-got; s != "qa" {
@@ -242,12 +242,40 @@ func TestQWhileTypingIsALetter(t *testing.T) {
 func TestCloudAccountsAreListedNotPickable(t *testing.T) {
 	h := newHarness(t, func(context.Context, *Job, *sessions.Choice) error { return nil })
 	sel := h.m.selectable()
-	if len(sel) != 3 || sel[0].session.Name != "eks-prod" || sel[1].kind != "server" || sel[2].kind != "database" {
+	if len(sel) != 3 || sel[1].session.Name != "eks-prod" || sel[2].kind != "server" || sel[0].kind != "database" {
 		t.Fatalf("selectable %+v", sel)
 	}
-	v := h.view()
-	if !strings.Contains(v, "prod") || !strings.Contains(v, "picking one comes later") {
+	// Only what can be moved is on the screen; every login is one key away.
+	if v := h.view(); strings.Contains(v, "AWS") || !strings.Contains(v, "eks-prod") {
+		t.Errorf("not only what can be moved:\n%s", v)
+	}
+	h.press("l")
+	if v := h.view(); !strings.Contains(v, "AWS  prod") || !strings.Contains(v, "Nothing was sent anywhere") || len(h.m.selectable()) != 3 {
 		t.Errorf("cloud account not listed:\n%s", v)
+	}
+}
+
+// A stage that is done is one line; ctrl+o brings its steps back. A step
+// that went well and says nothing leaves no line.
+func TestDoneStagesFold(t *testing.T) {
+	h := newHarness(t, func(ctx context.Context, j *Job, c *sessions.Choice) error {
+		j.Section("Source")
+		j.Row(ui.OK, "Catalog", "a step nobody needs now")
+		j.Start("Quiet step", "working").(interface{ Clear() }).Clear()
+		j.Fold(ui.OK, "Source", "PostgreSQL 16.4")
+		j.Section("Scope")
+		j.Pick("Move what?", "", []ui.Option{{Label: "Just shop"}})
+		return nil
+	})
+	h.press("1")
+	h.waitPrompt(h.m.focus.job)
+	v := h.view()
+	if strings.Contains(v, "nobody needs") || !strings.Contains(v, "PostgreSQL 16.4") || !strings.Contains(v, "Just shop") || strings.Contains(v, "Quiet step") {
+		t.Errorf("not folded:\n%s", v)
+	}
+	h.m.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
+	if v := h.view(); !strings.Contains(v, "nobody needs") || strings.Contains(v, "Quiet step") {
+		t.Errorf("ctrl+o does not bring it back:\n%s", v)
 	}
 }
 
@@ -259,7 +287,7 @@ func TestPartsSavedElsewhereShow(t *testing.T) {
 		Source: workspace.Source{Kind: "database", Database: "mysql://shop@db9:3306/orders"},
 		Checks: nil, Next: "Copy is not in this build yet.",
 	}}}})
-	if v := h.view(); !strings.Contains(v, "SAVED IN KOMOLOS.YAML") || !strings.Contains(v, "db db9/orders") {
+	if v := h.view(); !strings.Contains(v, "SAVED") || !strings.Contains(v, "db db9/orders") {
 		t.Fatalf("not listed:\n%s", v)
 	}
 	h.press("tab", "tab") // past Read logins
@@ -279,7 +307,7 @@ func TestViewFitsTheWindow(t *testing.T) {
 		j.Ask("Where is the database?", strings.Repeat("hint ", 30))
 		return nil
 	})
-	h.press("3")
+	h.press("1")
 	h.waitPrompt(h.m.focus.job)
 	for _, size := range [][2]int{{72, 20}, {96, 24}, {120, 36}, {200, 50}} {
 		h.m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})

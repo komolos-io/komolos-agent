@@ -90,6 +90,9 @@ type Model struct {
 	quitArmed bool
 	// showAddr shows users and hosts in full (ctrl+r); passwords never.
 	showAddr bool
+	// showAll shows every step of a job, not one line for each stage that is
+	// done (ctrl+o); showLogins lists every login on Choose source (l).
+	showAll, showLogins bool
 }
 
 type input struct {
@@ -174,7 +177,7 @@ func (m *Model) startDiscover(check bool) {
 		j := m.newJob(KindCheck, "Check logins")
 		base := copyReport(m.report)
 		m.goJob(j, func() error {
-			l := j.Start("Checking", fmt.Sprintf("%d logins, each with its provider's own CLI", len(base.Sessions)))
+			l := j.Start("Checking", fmt.Sprintf("%d logins", len(base.Sessions)))
 			m.o.Check(j.ctx, base)
 			l.Done(ui.OK, fmt.Sprintf("%d logins checked", len(base.Sessions)))
 			for _, s := range base.Sessions {
@@ -188,9 +191,9 @@ func (m *Model) startDiscover(check bool) {
 	}
 	j := m.newJob(KindDiscover, "Read logins")
 	m.goJob(j, func() error {
-		l := j.Start("Logins", "reading the CLI logins on this machine")
+		l := j.Start("Logins", "reading")
 		r := m.o.Discover(j.ctx)
-		l.Done(ui.OK, plural(len(r.Sessions), "login", "logins")+" found, nothing sent anywhere")
+		l.Done(ui.OK, plural(len(r.Sessions), "login", "logins")+" found")
 		j.send(reportMsg{r: r})
 		return nil
 	})
@@ -327,7 +330,7 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		running, waiting := m.busy()
 		if (running > 0 || waiting > 0) && !armed {
 			m.quitArmed = true
-			m.setFlash(fmt.Sprintf("%s still going. Press %s again to stop and quit; what each saved stays in komolos.yaml.",
+			m.setFlash(fmt.Sprintf("%s still going. Press %s again to stop and quit.",
 				plural(running+waiting, "job", "jobs"), s))
 			return m, nil
 		}
@@ -338,10 +341,13 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+r":
 		m.showAddr = !m.showAddr
 		if m.showAddr {
-			m.setFlash("Users and hosts shown in full; ctrl+r hides them again. Passwords are never shown.")
+			m.setFlash("Hosts shown. Passwords never are.")
 		} else {
-			m.setFlash("Users and hosts shortened again.")
+			m.setFlash("Hosts shortened.")
 		}
+		return m, nil
+	case "ctrl+o":
+		m.showAll = !m.showAll
 		return m, nil
 	case "tab", "shift+tab":
 		m.cycle(s == "tab")
@@ -504,14 +510,17 @@ func (m *Model) homeKey(s string) (tea.Model, tea.Cmd) {
 	case "c":
 		for _, j := range m.jobs {
 			if j.Kind == KindCheck && j.snap().state == Running {
-				m.setFlash("A check is already running; it's in the jobs panel.")
+				m.setFlash("Already checking.")
 				return m, nil
 			}
 		}
 		if m.report != nil {
 			m.startDiscover(true)
-			m.setFlash("Checking each login in the background; the list updates when it's done.")
+			m.showLogins = true
+			m.setFlash("Checking each login.")
 		}
+	case "l":
+		m.showLogins = !m.showLogins
 	case "r":
 		m.startDiscover(false)
 		m.setFlash("Reading the logins again.")
@@ -545,7 +554,7 @@ func (m *Model) choose(e homeEntry) {
 
 // homeEntry is one line of Choose source.
 type homeEntry struct {
-	kind       string // section, session, cloud, missing, server, database, text, blank
+	kind       string // section, session, cloud, missing, server, database, note
 	session    sessions.Session
 	label      string
 	value      string
@@ -553,55 +562,49 @@ type homeEntry struct {
 	selectable bool
 }
 
+// entries are what can be moved, then, on l, every login this machine has:
+// whose it is, where it was read and what is wrong with it.
 func (m *Model) entries() []homeEntry {
 	r := m.report
 	if r == nil {
 		return nil
 	}
-	var out []homeEntry
-	out = append(out, homeEntry{kind: "section", label: "Signed in"})
-	if len(r.Sessions) == 0 {
-		out = append(out, homeEntry{kind: "text", label: "No cloud or Kubernetes logins found on this machine."})
-	}
-	provW := 0
-	for _, p := range sessions.Providers {
-		provW = max(provW, len(p.Name))
-	}
-	clouds := 0
-	for _, pickable := range []bool{true, false} {
-		for _, s := range r.Sessions {
-			if sessions.Pickable(s) != pickable {
-				continue
-			}
+	out := []homeEntry{{kind: "database", label: "A database", value: "PostgreSQL", mark: ui.Item, selectable: true}}
+	for _, s := range r.Sessions {
+		if sessions.Pickable(s) {
 			mk, v := sessions.Describe(s, r.CollectedAt)
-			e := homeEntry{kind: "session", session: s, label: padR(sessions.Info(s.Provider).Name, provW+1) + s.Name, value: v, mark: mk, selectable: pickable}
-			if !pickable {
-				e.kind = "cloud"
-				clouds++
-			}
-			out = append(out, e)
+			out = append(out, homeEntry{kind: "session", session: s, label: s.Name, value: sessions.Info(s.Provider).Name + "  ·  " + v, mark: mk, selectable: true})
 		}
 	}
-	if clouds > 0 {
-		out = append(out, homeEntry{kind: "text", label: "Cloud accounts are listed so you can see what this machine reaches; picking one comes later."})
+	if len(out) == 1 {
+		why := "no cluster in your kubeconfig"
+		for _, g := range r.Gaps {
+			if g.Provider == sessions.Kubernetes {
+				why = g.Detail
+			}
+		}
+		out = append(out, homeEntry{kind: "missing", label: "Kubernetes", value: why, mark: ui.Item})
 	}
-	var missing []homeEntry
+	out = append(out, homeEntry{kind: "server", label: "Servers", value: "over SSH, plan only", mark: ui.Item, selectable: true})
+	if !m.showLogins {
+		return out
+	}
+	out = append(out, homeEntry{kind: "section", label: "Cloud logins"})
+	for _, s := range r.Sessions {
+		if !sessions.Pickable(s) {
+			mk, v := sessions.Describe(s, r.CollectedAt)
+			out = append(out, homeEntry{kind: "cloud", session: s, label: sessions.Info(s.Provider).Name + "  " + s.Name, value: v, mark: mk})
+		}
+	}
 	for _, p := range r.Providers {
 		if p.Sessions == 0 && p.ID != sessions.Kubernetes {
-			v := "sign in with " + strings.Join(p.SignIn, " ")
+			v := "sign in: " + strings.Join(p.SignIn, " ")
 			if !p.CLIInstalled {
-				v = p.CLI + " CLI not installed"
+				v = p.CLI + " not installed"
 			}
-			missing = append(missing, homeEntry{kind: "missing", label: p.Name, value: v, mark: ui.Item})
+			out = append(out, homeEntry{kind: "missing", label: p.Name, value: v, mark: ui.Item})
 		}
 	}
-	if len(missing) > 0 {
-		out = append(out, homeEntry{kind: "blank"}, homeEntry{kind: "section", label: "Not signed in"})
-		out = append(out, missing...)
-	}
-	out = append(out, homeEntry{kind: "blank"}, homeEntry{kind: "section", label: "On-premises and bare metal"},
-		homeEntry{kind: "server", label: "Servers", value: "Linux servers over SSH, read-only", mark: ui.Item, selectable: true},
-		homeEntry{kind: "database", label: "A database", value: "host or connection string, read-only", mark: ui.Item, selectable: true})
 	for _, g := range r.Gaps {
 		out = append(out, homeEntry{kind: "note", label: sessions.Info(g.Provider).Name + ": " + g.Detail, mark: ui.Warn})
 	}

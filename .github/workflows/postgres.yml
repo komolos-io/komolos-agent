@@ -1,0 +1,47 @@
+name: postgres
+# Moves a database between two real PostgreSQL servers and compares them, for
+# the oldest and newest versions docs/support.md names, with the deliberate
+# failures: changed tables, wrong rows, missing files, a cutover that breaks.
+on:
+  push:
+    branches: [main, "release/**", "fix/**"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  move:
+    name: ${{ matrix.from }} to ${{ matrix.to }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { from: 10, to: 16 }
+          - { from: 11, to: 16 }
+          - { from: 13, to: 16 }
+          - { from: 16, to: 16 }
+          - { from: 16, to: 17 }
+          - { from: 16, to: 18 }
+    env:
+      KOMOLOS_PG_SOURCE: postgresql://postgres@127.0.0.1:55432
+      KOMOLOS_PG_DEST: postgresql://postgres@127.0.0.1:55433
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Start two servers
+        run: |
+          start() { docker run -d --name "$1" --network host -e POSTGRES_HOST_AUTH_METHOD=trust "postgres:$2" -c "port=$3" -c wal_level=logical -c max_connections=200; }
+          start source "${{ matrix.from }}" 55432
+          start destination "${{ matrix.to }}" 55433
+          for url in "$KOMOLOS_PG_SOURCE" "$KOMOLOS_PG_DEST"; do
+            for _ in $(seq 60); do psql -X -w -At "$url/postgres" -c 'select version()' && break; sleep 1; done
+          done
+          pg_dump --version
+      - run: go test -count=1 -tags pgintegration ./internal/pgverify
+      - run: go test -count=1 -tags pgintegration -timeout 20m -run 'TestServerCopy' .
+      - name: Server logs
+        if: failure()
+        run: docker logs source 2>&1 | tail -60; docker logs destination 2>&1 | tail -60

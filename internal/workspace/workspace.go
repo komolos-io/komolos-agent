@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/komolos-io/komolos-agent/internal/dbcheck"
+	"github.com/komolos-io/komolos-agent/internal/pgverify"
 )
 
 // FileName is the workspace file.
@@ -87,7 +88,7 @@ type Run struct {
 	Owner    string    `json:"owner,omitempty"`
 	Started  time.Time `json:"started"`
 	Finished time.Time `json:"finished,omitempty"`
-	// Result is "moved", "stopped" or "failed".
+	// Result is "moved", "moved-not-fully-checked", "stopped" or "failed".
 	Result string `json:"result"`
 	Error  string `json:"error,omitempty"`
 	// Endpoint is the source address the destination connected to.
@@ -97,8 +98,18 @@ type Run struct {
 	ChangesDuring int64   `json:"changes_during_copy,omitempty"`
 	PauseSeconds  float64 `json:"pause_seconds,omitempty"`
 	Sequences     int     `json:"sequences,omitempty"`
-	// Verified is "match", "mismatch" or "not-checked".
+	// Verified is "match", "mismatch" or "not-checked": the row counts.
 	Verified string `json:"verified,omitempty"`
+	// Verdict is the outcome of the independent check: PASS, WARNING, FAIL
+	// or NOT CHECKED. Checks is what it looked at, and Report the file that
+	// holds all of it.
+	Verdict string           `json:"verdict,omitempty"`
+	Checks  []pgverify.Check `json:"checks,omitempty"`
+	Report  string           `json:"report,omitempty"`
+	// Fingerprints of the source's structure when the copy began and at
+	// cutover.
+	StructureAtStart   string `json:"structure_at_start,omitempty"`
+	StructureAtCutover string `json:"structure_at_cutover,omitempty"`
 	// SourceLeft lists what stays changed on the source, each with its undo.
 	SourceLeft []string `json:"source_left,omitempty"`
 }

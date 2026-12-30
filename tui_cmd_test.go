@@ -64,11 +64,11 @@ func TestDatabaseFlowInAJob(t *testing.T) {
 	go func() {
 		done <- jobFlow(ctx, j, &sessions.Choice{Kind: "database", Report: report()}, f.st(), "/no/such/komolos-agent", tuiConfig{dir: "move"})
 	}()
-	err := answerJob(t, j, done, "postgresql://app:"+secret+"@db1:5432/shop", "#1", "#1", "postgresql://lagos-db:5432/shop")
+	err := answerJob(t, j, done, "postgresql://app:"+secret+"@db1:5432/shop", "#1", "#1", "postgresql://lagos-db:5432/shop", "#2")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(f.stages, " "); got != "choose-source scope destination checks plan" {
+	if got := strings.Join(f.stages, " "); got != "choose-source scope destination checks" {
 		t.Errorf("stages %s", got)
 	}
 	if strings.Contains(f.yaml, secret) || !strings.Contains(f.yaml, "lagos-db") {

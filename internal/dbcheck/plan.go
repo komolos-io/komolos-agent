@@ -32,7 +32,7 @@ func DatabasePlanTo(src Side, dst string, whole bool) []Step {
 			{"destination", "Create the schema on " + dst + " from the source's schema (no rows; it passes through this machine, the rows do not)."},
 			{"destination", "Subscribe to the source: CREATE SUBSCRIPTION komolos_sub, signed in as komolos_repl. The destination copies every row, then streams each change, straight from the source. This makes a replication slot on the source, removed with the subscription."},
 			{"destination", "Watch the lag until it stays near zero."},
-			{"you", "Pre-flight checks (lag, sessions, sequences, a test write, TLS, versions), then cut over only when you type cutover and the database name: set the source database read-only and end its other sessions, wait for lag 0, copy sequence values, stop the subscription, compare row counts table by table."},
+			{"you", "Check both sides (lag, sessions, a test write, TLS, versions, and every table, column, rule, index, view, routine, trigger and sequence), then cut over only when you type cutover and the database name: set the source database read-only and end its other sessions, wait for lag 0, copy sequence values, stop the subscription, compare the rows of both sides. If they differ, writes come back on at the source."},
 			{"source", "The source stays read-only as the fallback; point the app at the destination. Undo: ALTER DATABASE <name> RESET default_transaction_read_only."},
 		}
 	case MySQL, MariaDB:
@@ -51,9 +51,9 @@ func DatabasePlanTo(src Side, dst string, whole bool) []Step {
 func NotBuilt(e Engine) string {
 	switch e {
 	case PostgreSQL:
-		return "Running this plan needs another PostgreSQL database as the destination and one database as the scope; this build runs those, and the copy inside Kubernetes (komolos-agent --migrate k8s). Starting a new destination database and moving a whole server at once are not in this build yet."
+		return "This version moves one PostgreSQL database to a running PostgreSQL server."
 	case MySQL, MariaDB:
-		return "MySQL and MariaDB live sync are outside v0.4. This plan is saved for later."
+		return "This version plans MySQL and MariaDB moves. It does not run them yet."
 	}
-	return "Moves of " + e.Name() + " are not in this build."
+	return "This version does not move " + e.Name() + "."
 }

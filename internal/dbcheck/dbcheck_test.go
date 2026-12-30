@@ -265,7 +265,7 @@ func TestChecksMySQLAndPlans(t *testing.T) {
 	if !strings.Contains(text, "destination: Subscribe to the source") || !strings.Contains(text, "straight from the source") || !strings.Contains(text, "database shop") {
 		t.Errorf("plan:\n%s", text)
 	}
-	if !strings.Contains(NotBuilt(MySQL), "outside v0.4") {
+	if !strings.Contains(NotBuilt(MySQL), "does not run them yet") {
 		t.Error("NotBuilt")
 	}
 	if p, w, fl, u := Counts([]Check{{Status: Pass}, {Status: Warn}, {Status: Fail}, {Status: Unknown}}); p+w+fl+u != 4 || fl != 1 {

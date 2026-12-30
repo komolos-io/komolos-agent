@@ -33,7 +33,7 @@ func detectKube(ctx context.Context, e Env) ([]Session, []Gap) {
 		return nil, nil
 	}
 	if _, err := e.LookPath("kubectl"); err != nil {
-		return nil, []Gap{{Kubernetes, source, "kubectl is not installed, so kubeconfig contexts were not read"}}
+		return nil, []Gap{{Kubernetes, source, "kubectl is not installed"}}
 	}
 	args := []string{"config", "view", "-o", "json"}
 	if kubeconfig != "" {

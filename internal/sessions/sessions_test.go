@@ -641,27 +641,27 @@ func TestScreenNonInteractive(t *testing.T) {
 	}
 	s := strings.Join(strings.Fields(out.String()), " ")
 	for _, want := range []string{
-		"Choose source", "── Signed in ──", "── On-premises and bare metal ──",
-		// Kubernetes contexts are numbered and come first.
-		"1 · Kubernetes kind-dev",
-		"3 ! Kubernetes eks-prod prod · exec plugin (AWS) · sign in again signs in through AWS staging",
-		"5 ! Kubernetes orphan",
+		"Choose source", "── Cloud logins ──",
+		// What can be picked is numbered.
+		"1 · A database PostgreSQL",
+		"2 · kind-dev Kubernetes",
+		"4 ! eks-prod Kubernetes · prod · exec plugin (AWS) · sign in again signs in through AWS staging",
+		"6 ! orphan Kubernetes",
 		// Cloud accounts follow, listed without a number.
-		"user gone is missing from kubeconfig ✓ AWS default",
+		"user gone is missing from kubeconfig 7 · Servers over SSH, plan only",
 		"✓ AWS default 111122223333 · SSO · default · active, expires in 6h",
 		"! AWS staging 444455556666 · SSO · sign in again not signed in to SSO on this machine (https://legacy.awsapps.com/start); sign in with aws sso login --profile staging",
 		"! AWS temp temporary keys · expired 1h ago, sign in again",
 		"· Azure Contoso Prod sub-1 · user · default · not checked",
 		"· Google Cloud ci@komolos-prod.iam.gserviceaccount.com service account · not checked",
-		"Cloud accounts are listed so you can see what this machine reaches.",
-		"6 · Servers Linux servers over SSH, read-only", "7 · A database host or connection string, read-only", "Add --check",
+		"Nothing was sent anywhere, and no password or key is shown or stored.",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}
 	}
-	if strings.Contains(s, "── Not signed in ──") {
-		t.Error("every provider has a session; no Not signed in section expected")
+	if strings.Contains(s, "not installed") {
+		t.Error("every provider has a session; none is without")
 	}
 }
 
@@ -744,17 +744,17 @@ func TestScreenDeclineSignInAndPickKube(t *testing.T) {
 func TestScreenPickServersOrDatabase(t *testing.T) {
 	f := newFake(t)
 	var out bytes.Buffer
-	sc := &Screen{UI: ui.Plain(&out), Env: f.env(), Interactive: true, In: strings.NewReader("q\n")}
+	sc := &Screen{UI: ui.Plain(&out), Env: f.env(), Interactive: true, In: strings.NewReader("l\nq\n")}
 	if c, _ := sc.Run(context.Background()); c != nil {
 		t.Errorf("q should quit, got %+v", c)
 	}
-	if !strings.Contains(out.String(), "── Not signed in ──") {
-		t.Error("an empty machine lists the providers not signed in")
+	// The logins come on l, not before.
+	if before, after, ok := strings.Cut(out.String(), "── Cloud logins ──"); !ok || strings.Contains(before, "Azure") || !strings.Contains(after, "Azure") {
+		t.Errorf("logins:\n%s", out.String())
 	}
-	// Empty machine: the providers not signed in have no numbers, so
-	// Servers is 1 and A database is 2. A shared bufio.Reader is used as is,
+	// Empty machine: A database is 1 and Servers is 2. A shared bufio.Reader is used as is,
 	// so the next stage reads on from it.
-	in := bufio.NewReader(strings.NewReader("1\nhosts.txt\n"))
+	in := bufio.NewReader(strings.NewReader("2\nhosts.txt\n"))
 	sc = &Screen{UI: ui.Plain(&out), Env: f.env(), Interactive: true, In: in}
 	if c, _ := sc.Run(context.Background()); c == nil || c.Kind != "server" {
 		t.Errorf("want server, got %+v", c)
@@ -762,7 +762,7 @@ func TestScreenPickServersOrDatabase(t *testing.T) {
 	if rest, _ := in.ReadString('\n'); rest != "hosts.txt\n" {
 		t.Errorf("the screen read past its own answer: left %q", rest)
 	}
-	sc = &Screen{UI: ui.Plain(&out), Env: f.env(), Interactive: true, In: strings.NewReader("2\n")}
+	sc = &Screen{UI: ui.Plain(&out), Env: f.env(), Interactive: true, In: strings.NewReader("1\n")}
 	if c, _ := sc.Run(context.Background()); c == nil || c.Kind != "database" {
 		t.Errorf("want database, got %+v", c)
 	}

@@ -27,8 +27,8 @@ type hostDatabase struct {
 }
 
 // movable reports whether the database step can read and plan this engine.
-// v0.4 moves PostgreSQL with live sync; MySQL and MariaDB are read and
-// planned, and their live sync comes after v0.4. Other engines are listed
+// This version moves PostgreSQL with live sync; MySQL and MariaDB are read
+// and planned. Other engines are listed
 // only.
 func (d hostDatabase) movable() bool {
 	switch dbcheck.Engine(d.DB.Engine) {
@@ -117,15 +117,19 @@ func (f *flow) found(path string) []hostDatabase {
 	return f.databases(path)
 }
 
-// showDatabases lists the databases found, one row each, with evidence.
+// showDatabases lists the databases found, one row each. What each finding
+// rests on is in the inventory file and the checks in komolos.yaml.
 func (f *flow) showDatabases(dbs []hostDatabase) {
 	if len(dbs) == 0 {
 		return
 	}
 	f.t.Section("Databases found")
 	for _, d := range dbs {
-		f.t.Row(ui.Item, d.Host, d.name()+"  ·  "+d.where())
-		f.t.Line("", d.evidence())
+		mark, v := ui.Item, d.name()+"  ·  "+d.where()
+		if !d.movable() {
+			mark, v = ui.Warn, v+"  ·  not moved by this version"
+		}
+		f.t.Row(mark, d.Host, v)
 	}
 }
 
@@ -140,7 +144,7 @@ func databaseChecks(dbs []hostDatabase) []dbcheck.Check {
 		switch {
 		case d.DB.Status == "port_only":
 			c.Status = dbcheck.Unknown
-			c.Fix = "Confirm what listens there, or give the discovery account the sudoers line in the README so it can see the owner."
+			c.Fix = "Confirm what listens there, or give the discovery account the sudoers line in docs/servers.md so it can see the owner."
 		case dbcheck.Engine(d.DB.Engine) == dbcheck.PostgreSQL:
 			c.Status = dbcheck.Unknown
 			c.Fix = "Copied with live replication, straight from source to destination. To check its replication readiness now, pick One database on this server."
@@ -172,17 +176,10 @@ func (f *flow) pickServerDatabase(host string, dbs []hostDatabase) string {
 		}
 	}
 	if len(movable)+len(other) == 0 {
-		f.t.Text("No database found on " + host + " from its processes, packages, services, ports and containers. Give its address next.")
+		f.t.Text("No database found on " + host + ". Give its address next.")
 		return host
 	}
 	f.showDatabases(append(append([]hostDatabase{}, movable...), other...))
-	if len(other) > 0 {
-		var names []string
-		for _, d := range other {
-			names = append(names, d.name())
-		}
-		f.t.Text(strings.Join(names, ", ") + ": not moved by this version, so not offered.")
-	}
 	if len(movable) == 0 {
 		return host
 	}

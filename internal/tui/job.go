@@ -21,6 +21,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/komolos-io/komolos-agent/internal/dbcheck"
 	"github.com/komolos-io/komolos-agent/internal/ui"
 	"github.com/komolos-io/komolos-agent/internal/workspace"
 )
@@ -54,12 +55,15 @@ const (
 	kBlank
 	kAnswer
 	kLive
+	kGone // a step that came and went
 )
 
 type line struct {
 	kind         lineKind
 	mark         ui.Mark
 	label, value string
+	// folded, on a section, is the one line that stands for all of it.
+	folded *line
 }
 
 type answer struct {
@@ -87,6 +91,7 @@ type Job struct {
 	title     string
 	state     State
 	stage     string
+	result    string // of a move that ran: moved, moved-not-fully-checked, ...
 	partID    string
 	run       string
 	lines     []line
@@ -122,6 +127,19 @@ func (j *Job) add(l line) int {
 
 // Section starts a part of the job's view.
 func (j *Job) Section(t string) { j.add(line{kind: kSection, label: t}) }
+
+// Fold closes a section: from now on it is one line, its title and value,
+// unless the engineer asks for every step (ctrl+o).
+func (j *Job) Fold(m ui.Mark, section, value string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for i := len(j.lines) - 1; i >= 0; i-- {
+		if j.lines[i].kind == kSection && j.lines[i].label == section {
+			j.lines[i].folded = &line{kind: kRow, mark: m, label: section, value: value}
+			return
+		}
+	}
+}
 
 // Row is one result: a mark, a label and a value.
 func (j *Job) Row(m ui.Mark, label, v string) {
@@ -225,12 +243,28 @@ func (p *progress) Done(m ui.Mark, v string) {
 	p.j.status = ""
 }
 
+// Clear takes the step off the screen: it went well and there is nothing to
+// read in it.
+func (p *progress) Clear() {
+	p.j.mu.Lock()
+	defer p.j.mu.Unlock()
+	p.j.lines[p.i].kind = kGone
+	p.j.status = ""
+}
+
 // Saved is told each time the flow saves its part of the move: the stage
 // tracker moves on and the job is named after its source.
 func (j *Job) Saved(p *workspace.Part) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.stage, j.partID = p.Stage, p.ID
+	if p.Run != nil {
+		j.result = p.Run.Result
+	} else if _, _, fail, _ := dbcheck.Counts(p.Checks); fail > 0 {
+		j.result = "blocked"
+	} else {
+		j.result = ""
+	}
 	if t := Title(p.Source); t != "" {
 		j.title = t
 	}
@@ -275,11 +309,11 @@ func (j *Job) finish(err error) {
 
 // snapshot is a copy of what the interface draws.
 type snapshot struct {
-	title, stage, partID, status, err, run string
-	state                                  State
-	lines                                  []line
-	prompt                                 *prompt
-	started, ended, celebrate              time.Time
+	title, stage, result, partID, status, err, run string
+	state                                          State
+	lines                                          []line
+	prompt                                         *prompt
+	started, ended, celebrate                      time.Time
 }
 
 // summary is the last result row, or "done".
@@ -295,7 +329,7 @@ func (s snapshot) summary() string {
 func (j *Job) snap() snapshot {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return snapshot{title: j.title, stage: j.stage, partID: j.partID, status: j.status, err: j.err, run: j.run, state: j.state,
+	return snapshot{title: j.title, stage: j.stage, result: j.result, partID: j.partID, status: j.status, err: j.err, run: j.run, state: j.state,
 		lines: append([]line(nil), j.lines...), prompt: j.prompt, started: j.started, ended: j.ended, celebrate: j.celebrate}
 }
 

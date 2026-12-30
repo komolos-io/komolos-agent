@@ -1,5 +1,5 @@
 // Package sessions finds the cloud and Kubernetes logins already on this
-// machine: the Sessions component of the v0.4 Choose source stage.
+// machine: what Choose source is drawn from.
 //
 // It follows the spec's "borrowed sessions, stored nothing" rule:
 //

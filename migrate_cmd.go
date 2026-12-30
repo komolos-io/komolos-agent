@@ -184,7 +184,7 @@ func printResult(u *ui.UI, r *k8s.Report, dir string) {
 	for _, d := range r.Databases {
 		if len(d.ScaledDown) > 0 {
 			changed = true
-			u.Text("Source workloads were stopped at cutover. To roll back:")
+			u.Text("The source was stopped at cutover. To start it again (what was written on the destination stays there):")
 			for _, s := range d.ScaledDown {
 				u.Text(fmt.Sprintf("  kubectl --context %s -n %s scale %s/%s --replicas=%d", r.SourceContext, r.Namespace, strings.ToLower(s.Kind), s.Name, s.Replicas))
 			}

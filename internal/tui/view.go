@@ -115,7 +115,7 @@ func (m *Model) View() string {
 	bodyH := h - 4
 	var left []string
 	pw := 0
-	if w >= 96 {
+	if w >= 96 && m.several() {
 		pw = panelW
 		left = rows(m.panel(pw), bodyH)
 	}
@@ -139,6 +139,18 @@ func (m *Model) View() string {
 	return b.String()
 }
 
+// several reports whether there is more than one thing to switch between.
+// With one move on the screen, a list of one only takes room.
+func (m *Model) several() bool {
+	n := 0
+	for _, j := range m.jobs {
+		if j.Kind == KindFlow || j.Kind == KindSignIn {
+			n++
+		}
+	}
+	return n > 1 || len(m.others()) > 0
+}
+
 func (m *Model) header(w int) string {
 	brand := " " + shimmer("◆ komolos", m.frame/2) + "  " + sDim.Render("move ") + sAqua.Render(moveName(m.o.Dir))
 	running, waiting := m.busy()
@@ -160,23 +172,12 @@ func (m *Model) header(w int) string {
 	return spread(brand, strings.Join(parts, sFaint.Render("  ·  ")), w)
 }
 
-// status is the line at the bottom: where you are, then the keys that work
-// here.
+// status is the line at the bottom: the run, then the keys that work here.
 func (m *Model) status(w int) string {
-	var where []string
-	switch {
-	case m.focus.job != nil:
-		s := m.focus.job.snap()
-		where = append(where, m.addr(s.title))
-		if s.run != "" {
-			where = append(where, sDim.Render(s.run))
-		}
-	case m.focus.part != "":
-		where = append(where, sDim.Render("saved part "+m.focus.part))
-	default:
-		where = append(where, sAqua.Render("Choose source"))
+	left := " "
+	if m.focus.job != nil {
+		left += sDim.Render(m.focus.job.snap().run)
 	}
-	left := " " + strings.Join(where, sFaint.Render(" · "))
 	if m.flash != "" && time.Since(m.flashAt) < 6*time.Second {
 		left = " " + sAmber.Render(m.flash)
 	}
@@ -192,22 +193,39 @@ func keyHint(pairs ...string) string {
 }
 
 func (m *Model) keys() string {
+	var tab []string
+	if m.several() {
+		tab = []string{"tab", "jobs"}
+	}
+	hint := func(pairs ...string) string { return keyHint(append(pairs, tab...)...) }
 	if j := m.focus.job; j != nil {
 		p := j.snap().prompt
 		switch {
 		case p != nil && len(p.options) > 0:
-			return keyHint("↑↓", "move", "⏎", "pick", "1-"+strconv.Itoa(len(p.options)), "", "esc", "home", "tab", "jobs")
+			return hint("↑↓", "move", "⏎", "pick", "ctrl+o", m.allWord(), "esc", "home")
 		case p != nil && p.final:
-			return keyHint("⏎", "send", "ctrl+r", m.revealWord(), "tab", "jobs", "ctrl+c", "abort")
+			return hint("⏎", "send", "ctrl+o", m.allWord(), "ctrl+c", "abort")
 		case p != nil:
-			return keyHint("⏎", "send", "ctrl+r", m.revealWord(), "esc", "home", "tab", "jobs", "ctrl+c", "quit")
+			return hint("⏎", "send", "ctrl+o", m.allWord(), "ctrl+r", m.revealWord(), "esc", "home")
 		}
-		return keyHint("ctrl+r", m.revealWord(), "esc", "home", "tab", "jobs", "q", "quit")
+		return hint("ctrl+o", m.allWord(), "ctrl+r", m.revealWord(), "esc", "home", "q", "quit")
 	}
 	if m.focus.part != "" {
-		return keyHint("esc", "home", "tab", "jobs", "q", "quit")
+		return hint("esc", "home", "q", "quit")
 	}
-	return keyHint("↑↓", "move", "⏎", "pick", "c", "check", "r", "read again", "tab", "jobs", "q", "quit")
+	logins := "logins"
+	if m.showLogins {
+		logins = "hide logins"
+		return hint("⏎", "pick", "l", logins, "c", "check them", "r", "read again", "q", "quit")
+	}
+	return hint("↑↓", "move", "⏎", "pick", "l", logins, "q", "quit")
+}
+
+func (m *Model) allWord() string {
+	if m.showAll {
+		return "less"
+	}
+	return "all steps"
 }
 
 func (m *Model) revealWord() string {
@@ -256,9 +274,12 @@ func (m *Model) panel(w int) []string {
 		}
 	}
 	home := m.focus.job == nil && m.focus.part == ""
-	item(home, sTeal.Render("◆"), "Choose source", "add a source")
+	item(home, sTeal.Render("◆"), "Choose source", "")
 	for _, j := range m.jobs {
 		s := j.snap()
+		if (j.Kind == KindDiscover || j.Kind == KindCheck) && s.state == Done {
+			continue // the list on Choose source is its result
+		}
 		icon, sub := m.jobIcon(s), ""
 		switch s.state {
 		case Waiting:
@@ -283,7 +304,7 @@ func (m *Model) panel(w int) []string {
 		item(m.focus.job == j, icon, m.addr(s.title), sub)
 	}
 	if others := m.others(); len(others) > 0 {
-		out = append(out, "", " "+sFaint.Render("SAVED IN KOMOLOS.YAML"))
+		out = append(out, "", " "+sFaint.Render("SAVED"))
 		for _, p := range others {
 			item(m.focus.part == p.ID, sDim.Render("◇"), Title(p.Source), stageName(p.Stage)+" · "+ago(p.Updated))
 		}
@@ -342,28 +363,12 @@ func (m *Model) homePane(w, h int) []string {
 		return m.welcome(w)
 	}
 	r := m.report
-	ready, needs := 0, 0
-	for _, s := range r.Sessions {
-		if s.Status.Usable() {
-			ready++
-		} else {
-			needs++
-		}
-	}
-	summary := strconv.Itoa(ready) + " ready"
-	if needs > 0 {
-		summary += ", " + strconv.Itoa(needs) + " to sign in"
-	}
-	how := "read from this machine's CLI logins"
-	if r.Checked {
-		how = "checked with each provider's own CLI"
-	}
-	out := []string{"", spread(" "+sTitle.Render("Choose source"), sAqua.Render(summary)+" ", w), " " + sDim.Render(how)}
+	out := []string{"", " " + sTitle.Render("What are you moving?"), ""}
 
 	entries := m.entries()
 	lw := 0
 	for _, e := range entries {
-		if e.kind == "session" || e.kind == "cloud" || e.kind == "missing" || e.kind == "server" || e.kind == "database" {
+		if e.kind != "section" && e.kind != "note" {
 			lw = max(lw, lipgloss.Width(e.label))
 		}
 	}
@@ -374,11 +379,6 @@ func (m *Model) homePane(w, h int) []string {
 		switch e.kind {
 		case "section":
 			list = append(list, "", " "+sFaint.Render("── ")+sSection.Render(e.label)+" "+sFaint.Render(strings.Repeat("─", max(3, min(w-8, 52)-lipgloss.Width(e.label)))))
-		case "blank":
-		case "text":
-			for _, l := range wrap(e.label, w-8) {
-				list = append(list, "       "+sDim.Render(l))
-			}
 		case "note":
 			list = append(list, "       "+mark(e.mark)+" "+sAmber.Render(e.label))
 		default:
@@ -401,13 +401,17 @@ func (m *Model) homePane(w, h int) []string {
 			list = append(list, " "+cur+key+"  "+mark(e.mark)+"  "+label+value)
 		}
 	}
-	foot := []string{""}
-	if r.Checked {
-		foot = append(foot, " "+sDim.Render("Each login was checked read-only through its provider's CLI."))
-	} else {
-		foot = append(foot, " "+sDim.Render("Nothing was sent anywhere. Press ")+sKey.Render("c")+sDim.Render(" to check each login with its provider."))
+	var foot []string
+	if m.showLogins {
+		how := "Read from this machine. Nothing was sent anywhere, and no password or key is shown or stored."
+		if r.Checked {
+			how = "Each was checked read-only with its provider's own tool. No password or key is shown or stored."
+		}
+		foot = append(foot, "")
+		for _, l := range wrap(how, w-4) {
+			foot = append(foot, " "+sDim.Render(l))
+		}
 	}
-	foot = append(foot, " "+sDim.Render("No credentials are copied, shown or stored."))
 
 	// Keep the cursor in view when the list is taller than the pane.
 	room := h - len(out) - len(foot)
@@ -476,11 +480,12 @@ func (m *Model) welcome(w int) []string {
 		out = append(out, "  "+lipgloss.NewStyle().Foreground(gradient[min(i, 4)]).Render(left[i])+mid+rc.Render(right[i]))
 	}
 	out = append(out, "", "  "+sTitle.Render("Welcome to Komolos. Let's bring your systems home."), "",
-		"  "+m.spin()+"  "+shimmer(phrase(KindDiscover, m.frame)+"…", m.frame)+"  "+sDim.Render("the cloud and Kubernetes logins on this machine"))
+		"  "+m.spin()+"  "+shimmer(phrase(KindDiscover, m.frame)+"…", m.frame))
 	return out
 }
 
-// tracker is the stages of a source, filled in as each is saved.
+// tracker is one dot for each stage, filled in as each is saved, and the
+// name of the one under way.
 func (m *Model) tracker(s snapshot) string {
 	done := -1
 	for i, st := range workspace.Stages {
@@ -491,29 +496,20 @@ func (m *Model) tracker(s snapshot) string {
 	var b strings.Builder
 	b.WriteString(" ")
 	for i, st := range workspace.Stages {
-		name := stageName(st)
 		if i > 0 {
-			if i <= done {
-				b.WriteString(sGreen.Render(" ━━ "))
-			} else {
-				b.WriteString(sFaint.Render(" ┄┄ "))
-			}
+			b.WriteString(" ")
 		}
 		switch {
 		case i <= done:
-			b.WriteString(sGreen.Render("● " + name))
+			b.WriteString(sGreen.Render("●"))
 		case i == done+1 && (s.state == Running || s.state == Waiting):
-			dot := "◉"
-			if (m.frame/5)%2 == 1 {
-				dot = "○"
-			}
-			st := sAqua.Bold(true)
+			style := sAqua.Bold(true)
 			if s.prompt != nil && s.prompt.final {
-				st = sFinal
+				style = sFinal
 			}
-			b.WriteString(st.Render(dot + " " + name))
+			b.WriteString(style.Render("◉ " + stageName(st)))
 		default:
-			b.WriteString(sFaint.Render("○ " + name))
+			b.WriteString(sFaint.Render("○"))
 		}
 	}
 	return b.String()
@@ -542,8 +538,14 @@ func (m *Model) jobPane(j *Job, w, h int) []string {
 		switch {
 		case j.Kind == KindFlow && s.stage == workspace.StageCutover:
 			what = "moved"
+		case j.Kind == KindFlow && (s.result == "failed" || s.result == "stopped" || s.result == "blocked"):
+			what = "not moved"
 		case j.Kind == KindFlow && s.stage == workspace.StagePlan:
 			what = "plan saved"
+		}
+		if what == "not moved" {
+			badge = sAmber.Render("! " + what)
+			break
 		}
 		badge = sGreen.Render("✓ "+what) + sDim.Render(" in "+ui.Duration(elapsed.Truncate(time.Second)))
 	case Failed:
@@ -558,8 +560,20 @@ func (m *Model) jobPane(j *Job, w, h int) []string {
 	room := h - len(top) - len(bottom) - 1
 	shown := min(m.reveal[j], len(s.lines))
 	var body []string
+	folded := false
 	for _, l := range s.lines[:shown] {
-		body = append(body, m.renderLine(l, w)...)
+		if l.kind == kSection {
+			folded = l.folded != nil && !m.showAll
+			if folded {
+				if len(body) == 0 {
+					body = append(body, "")
+				}
+				body = append(body, m.renderLine(*l.folded, w)...)
+			}
+		}
+		if !folded {
+			body = append(body, m.renderLine(l, w)...)
+		}
 	}
 	if len(body) > room {
 		body = body[len(body)-max(room, 0):]
@@ -611,6 +625,8 @@ func (m *Model) renderLine(l line, w int) []string {
 		return out
 	case kAnswer:
 		return []string{"  " + sAqua.Render("❯") + "  " + sDim.Render(l.label) + "  " + sAqua.Bold(true).Render(l.value)}
+	case kGone:
+		return nil
 	case kLive:
 		return []string{"  " + m.spin() + "  " + padR(l.label, labelW) + sDim.Render(l.value)}
 	}
@@ -630,11 +646,7 @@ func (m *Model) bottom(j *Job, s snapshot, w int) []string {
 		if s.status != "" {
 			line += "  " + sDim.Render(s.status)
 		}
-		return []string{fit(line, w), " " + sFaint.Render("  "+elapsed+" · it keeps going while you look at other jobs (tab) or add a source (esc)")}
-	case Done:
-		if j.Kind == KindFlow {
-			return []string{" " + sDim.Render("Press ") + sKey.Render("esc") + sDim.Render(" to add another source to this move, or ") + sKey.Render("tab") + sDim.Render(" for the other jobs.")}
-		}
+		return []string{fit(spread(line, sFaint.Render(elapsed)+" ", w), w)}
 	}
 	return nil
 }
@@ -730,14 +742,11 @@ func (m *Model) partPane(p workspace.Part, w int) []string {
 		}
 		row("Checks", fmt.Sprintf("%d passed, %d to look at, %d blocking", pass, warn, fail))
 	}
-	for i, st := range p.Plan {
-		row(strconv.Itoa(i+1)+"  "+st.Where, st.Text)
-	}
 	if p.Next != "" {
 		out = append(out, "")
 		out = append(out, m.renderLine(line{kind: kText, value: p.Next}, w)...)
 	}
-	out = append(out, "", " "+sFaint.Render("Saved by another run of komolos-agent on this move, in "+filepath.Base(workspace.Path(m.o.Dir))+". It updates here as that run saves."))
+	out = append(out, "", " "+sFaint.Render("Saved by another run, in "+filepath.Base(workspace.Path(m.o.Dir))+"."))
 	return out
 }
 

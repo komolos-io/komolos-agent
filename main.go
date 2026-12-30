@@ -49,47 +49,27 @@ var version = "dev"
 //go:embed komolos-discover.sh
 var wrapper []byte
 
-const usage = `komolos-agent: customer-side komolos tasks.
+const usage = `komolos-agent moves your databases and apps to infrastructure you choose.
 
-Start here:
-  komolos-agent init [DIR] [--check] [--plain] [--kubeconfig FILE]
-                                                open a move in DIR (default: this folder; the move's
-                                                state goes in DIR/komolos.yaml), choose a source, then
-                                                scope, destination, read-only checks and the plan.
-                                                Sources: Kubernetes contexts, Linux servers over SSH,
-                                                or a database you point at. Cloud accounts are listed;
-                                                picking one comes in a later version.
-                                                On a terminal it runs full screen, with each source as
-                                                a job you can leave running; --plain (or NO_COLOR) uses
-                                                numbered lines instead.
-  komolos-agent                                 the same as init in this folder
-  komolos-agent --json [--check]                the sources as JSON, for scripts; asks nothing
+  komolos-agent                      start here: pick what to move, then where to
+  komolos-agent init DIR             the same, keeping the move's files in DIR
 
-Run one stage directly, for scripts and CI:
-  komolos-agent --collect ssh (--targets FILE | --host [USER@]HOST[:PORT] ...) [options] [-o FILE]
-                                                inventory Linux servers, read-only
-  komolos-agent --reads ssh (--targets FILE | --host ...)
-                                                show the exact ssh commands; runs nothing
-  komolos-agent --ready aws-lagos [--profile NAME]
-                                                can your AWS account run servers in Lagos, and what
-                                                to turn on first; only reads
+Before a move. These only read:
   komolos-agent --precheck postgres [ADDRESS] [--to ADDRESS]
-                                                before a move: what would stop it, what it would leave
-                                                behind; only reads
-  komolos-agent --connect postgres [ADDRESS] [--from-host [USER@]HOST | --from-pod NAMESPACE/POD --context CTX]
-                                                fill in the source database's connection and test it
-                                                from the destination, before a move; changes nothing
+                                     what would stop it, and what it leaves behind
+  komolos-agent --connect postgres [ADDRESS]
+                                     test the connection from the destination
+  komolos-agent --ready aws-lagos    can your AWS account run servers in Lagos
   komolos-agent --plan k8s --from CTX --to CTX -n NAMESPACE
-                                                show what a migration would move; changes nothing
-  komolos-agent --migrate k8s --from CTX --to CTX -n NAMESPACE [options]
-                                                move a namespace (config, secrets, workloads, volume data)
-                                                to another cluster; the source is only read
-  komolos-agent --print-wrapper                 the script target servers run
-  komolos-agent --version
+                                     what a move between clusters would copy
+  komolos-agent --collect ssh --host [USER@]HOST
+                                     what runs on a server (--reads: the commands)
 
-A mode flag comes first; the options for that mode follow it.
-Files stay on this machine. Nothing is sent to komolos.
-Run "komolos-agent --collect ssh -h" (and so on) for the options of each mode.
+Move an app between Kubernetes clusters:
+  komolos-agent --migrate k8s --from CTX --to CTX -n NAMESPACE
+
+For scripts: --json, --plain, --print-wrapper, --version.
+Add -h after any of these for its options. Nothing is sent to Komolos.
 `
 
 // splitMode reads the mode flag, which must be the first argument, so that a
