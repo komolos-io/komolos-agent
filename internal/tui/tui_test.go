@@ -31,6 +31,11 @@ type harness struct {
 
 func newHarness(t *testing.T, run func(ctx context.Context, j *Job, c *sessions.Choice) error) *harness {
 	t.Helper()
+	// Faults caused on purpose are written here, not to the real folder.
+	dir := t.TempDir()
+	for _, k := range []string{"TMP", "TEMP", "TMPDIR"} {
+		t.Setenv(k, dir)
+	}
 	h := &harness{t: t, msgs: make(chan tea.Msg, 32)}
 	h.m = New(context.Background(), Options{
 		Version: "test", Dir: "move", NoAnimation: true,

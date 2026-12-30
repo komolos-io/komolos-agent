@@ -117,6 +117,7 @@ type Model struct {
 	still, stopping bool
 	faults          int
 	probe           func() // called before drawing, for tests
+	size            func() (w, h int, err error)
 
 	flash     string
 	flashAt   time.Time
@@ -310,7 +311,11 @@ func (m *Model) setFlash(s string) { m.flash, m.flashAt = s, time.Now() }
 func (m *Model) update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
+		if m.w == msg.Width && m.h == msg.Height {
+			return nil
+		}
 		m.w, m.h = msg.Width, msg.Height
+		return tea.ClearScreen // or the old picture stays beside the new one
 	case wakeMsg:
 		return m.drain()
 	case tickMsg:
@@ -319,6 +324,12 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		cmds := []tea.Cmd{m.drain(), m.tickCmd()}
 		if time.Since(m.loadedAt) > 1500*time.Millisecond {
 			cmds = append(cmds, m.loadCmd())
+		}
+		// Windows does not always tell of a new size, so it is looked at too.
+		if m.size != nil {
+			if w, h, err := m.size(); err == nil && (w != m.w || h != m.h) {
+				cmds = append(cmds, tea.WindowSize())
+			}
 		}
 		return tea.Batch(cmds...)
 	case loadedMsg:

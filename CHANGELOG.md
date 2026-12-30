@@ -52,6 +52,9 @@
   the source read-only. Closing the window asks for the same undo, as far as
   the system allows time for it.
 - A fault in drawing the screen, or in one job, no longer ends the others.
+- Changing the window's size no longer leaves parts of the old picture beside
+  the new one.
+- A flow that ended before anything was picked says "not started", not "done".
 - What jobs report reaches the screen in the order it happened, and an older
   read of the logins no longer replaces a newer one.
 

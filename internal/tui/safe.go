@@ -12,6 +12,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	xterm "github.com/charmbracelet/x/term"
 )
 
 // A move runs for hours, so a fault in the drawing must never end it. The
@@ -82,6 +83,7 @@ func (b *mailbox) take() []tea.Msg {
 // stop, undo and save.
 func Run(ctx context.Context, o Options) error {
 	m := New(ctx, o)
+	m.size = func() (int, int, error) { return xterm.GetSize(os.Stdout.Fd()) }
 	var err error
 	for n := 0; ; n++ {
 		p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx), tea.WithoutSignalHandler())

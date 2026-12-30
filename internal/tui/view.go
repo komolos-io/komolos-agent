@@ -321,6 +321,9 @@ func (m *Model) panel(w int) []string {
 			}
 		case Done:
 			sub = j.summary()
+			if j.Kind == KindFlow && s.stage == "" {
+				icon, sub = sFaint.Render("○"), "not started"
+			}
 			if j.Kind == KindFlow && s.stage == workspace.StagePlan {
 				sub = "plan saved"
 			} else if j.Kind == KindFlow && s.stage == workspace.StageCutover {
@@ -569,6 +572,10 @@ func (m *Model) jobPane(j *Job, w, h int) []string {
 			what = "not moved"
 		case j.Kind == KindFlow && s.stage == workspace.StagePlan:
 			what = "plan saved"
+		}
+		if j.Kind == KindFlow && s.stage == "" {
+			badge = sFaint.Render("not started")
+			break
 		}
 		if what == "not moved" {
 			badge = sAmber.Render("! " + what)

@@ -1,10 +1,12 @@
 package tui
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"math"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -373,5 +375,61 @@ func TestIdleScreenIsQuiet(t *testing.T) {
 	h.press("1")
 	if !h.m.moving() {
 		t.Error("still while a job runs")
+	}
+}
+
+// When the window changes size the old picture is wiped first. Without it,
+// what a wider window showed stays beside the new one.
+func TestResizeWipesTheOldPicture(t *testing.T) {
+	h := newHarness(t, nil)
+	var out lockedBuffer
+	p := tea.NewProgram(h.m, tea.WithOutput(&out), tea.WithInput(nil), tea.WithoutSignalHandler(), tea.WithAltScreen())
+	h.m.SetSend(p.Send)
+	ended := make(chan struct{})
+	go func() { defer close(ended); _, _ = p.Run() }()
+	wait := func(what string, ok func(string) bool) {
+		t.Helper()
+		for end := time.Now().Add(3 * time.Second); !ok(out.String()); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Errorf("waited for %s", what)
+				return
+			}
+		}
+	}
+	p.Send(tea.WindowSizeMsg{Width: 120, Height: 30})
+	wait("the first picture", func(s string) bool { return strings.Contains(s, "What are you moving?") })
+	time.Sleep(50 * time.Millisecond)
+	out.Reset()
+	p.Send(tea.WindowSizeMsg{Width: 90, Height: 40})
+	wait("the wipe", func(s string) bool {
+		i := strings.LastIndex(s, ansi.EraseEntireScreen)
+		return i >= 0 && strings.Contains(s[i:], "What are you moving?")
+	})
+	p.Quit()
+	<-ended
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+func (l *lockedBuffer) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
+func (l *lockedBuffer) Reset()         { l.mu.Lock(); defer l.mu.Unlock(); l.b.Reset() }
+
+// A flow that ended before anything was picked did nothing, and no tick says
+// otherwise.
+func TestNothingDoneIsNotDone(t *testing.T) {
+	h := newHarness(t, func(_ context.Context, j *Job, _ *sessions.Choice) error { j.Text("No database given."); return nil })
+	h.press("1")
+	j := h.m.focus.job
+	h.waitFor("the end", func() bool { return j.brief().state == Done })
+	if v := h.view(); strings.Contains(v, "✓") || !strings.Contains(v, "not started") {
+		t.Errorf("shown as done:\n%s", v)
 	}
 }
