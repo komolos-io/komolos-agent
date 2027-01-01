@@ -32,6 +32,7 @@ No customer has run a production move with it yet.
 | Early check of a database (`--precheck postgres`) | **Checks only** | PostgreSQL 10 to 18 |
 | Connection test from the destination (`--connect postgres`) | **Checks only** | Real servers, over SSH and from a pod |
 | Is an AWS account ready for Lagos (`--ready aws-lagos`) | **Checks only** | A stand-in for AWS. Never yet a real account |
+| Signing in to AWS from the screen, and the Lagos check inside `init` | **Checks only** | A stand-in for AWS and for `aws login`. Never yet a real account |
 | VPC peering to a source in AWS, AWS limits, and IAM roles for each job (same command) | **Checks only**: it writes the commands and policies, an admin runs them | A stand-in for AWS. Never yet a real account |
 | Both sides compared before and during cutover | part of the PostgreSQL move | PostgreSQL 10 to 18, with 18 kinds of deliberate change and wrong rows, sequences and files |
 

@@ -18,7 +18,7 @@ const (
 	// minW and minH are the smallest window the screen is drawn in.
 	minW, minH = 40, 12
 	panelW     = 30
-	labelW = 22
+	labelW     = 22
 	// measureW is as wide as a view gets: longer lines are hard to read.
 	measureW = 112
 )

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -84,6 +85,9 @@ type Report struct {
 	// MayNot is what this login may not do itself to prepare the account.
 	MayNot   []string `json:"may_not,omitempty"`
 	Commands []string `json:"commands"`
+	// SignIn is AWS's own command that signs in, when that is what is
+	// missing. It runs in the terminal; komolos never sees what is typed.
+	SignIn []string `json:"-"`
 }
 
 // Ready reports whether servers can be started in Lagos now.
@@ -134,7 +138,10 @@ type Account struct {
 	// Profile is the aws profile; empty uses what aws itself would.
 	Profile string
 	// SignIn is the command that signs this login in again, if known.
-	SignIn  []string
+	SignIn []string
+	// Login is whether this machine's aws has "aws login", the browser
+	// sign-in: it is offered when no other way is known.
+	Login   bool
 	Timeout time.Duration
 
 	// VPC is the network in Cape Town to use; empty takes the best one.
@@ -254,8 +261,14 @@ func (a *Account) signedIn(ctx context.Context) (Check, bool) {
 		switch {
 		case strings.Contains(err.Error(), "aws login"): // newer versions name their own browser sign-in
 			again = []string{"aws", "login"}
+		case again == nil && a.Login:
+			again = []string{"aws", "login"}
 		case again == nil:
 			again = []string{"aws", "configure"}
+		}
+		argv := append([]string(nil), again...)
+		if a.Profile != "" && !slices.Contains(argv, "--profile") {
+			argv = append(argv, "--profile", a.Profile)
 		}
 		cmd := "  " + strings.Join(again, " ")
 		if a.Profile != "" && !strings.Contains(cmd, "--profile") {
@@ -277,6 +290,7 @@ func (a *Account) signedIn(ctx context.Context) (Check, bool) {
 			}
 			c := fail(what, "Sign in, then check again:", cmd)
 			c.Raw = f.raw
+			a.report.SignIn = argv
 			return c, false
 		}
 	}

@@ -12,8 +12,14 @@
 | `tab` | the next move, when there is more than one |
 | `pgup` `pgdn` | earlier and newer lines |
 | `q`, `ctrl+c` | quit; asks again while something runs, then waits until a move has put the source back |
+| `ctrl+k`, or `?` when no answer is being typed | what can be done from here, with its key. Type a few letters to find one |
 
-The full screen needs a terminal of 72 by 20. A smaller one, a pipe,
+The Komolos cloud shows what the work is doing: it rains while Komolos reads
+and checks, pours while data moves, and storms when a job fails or a move is
+being put back.
+
+The full screen needs a terminal of 72 by 20. Made smaller than 40 by 12 while
+it is open, it says so until the window is larger; nothing stops. A smaller one, a pipe,
 `--plain`, `NO_COLOR` or `TERM=dumb` give numbered lines and typed answers
 instead. A typed password is not hidden there, so leave it out of the address
 and use `PGPASSWORD` or `~/.pgpass`.

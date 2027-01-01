@@ -41,7 +41,8 @@ type stages struct {
 	// databases reads the databases the server inventory found.
 	databases func(inventoryPath string) []hostDatabase
 	// lagos checks that an AWS account can run servers in Lagos; only reads.
-	lagos  func(ctx context.Context, t term, dir string) (ready bool, err error)
+	// src is what is known of the source database, if one is moving.
+	lagos  func(ctx context.Context, t term, dir string, src lagosSource) (ready bool, err error)
 	exists func(path string) bool
 	dial   dbcheck.Dial
 	db     dbcheck.Env
@@ -61,8 +62,8 @@ var realStages = stages{
 		return k8s.ListApps(ctx, k8s.Kubectl{Kubeconfig: kubeconfig, Context: cluster})
 	},
 	databases: serverDatabases,
-	lagos: func(ctx context.Context, t term, dir string) (bool, error) {
-		l := &lagosFlow{ctx: ctx, t: t, env: sessions.SystemEnv(), dir: dir, ask: true}
+	lagos: func(ctx context.Context, t term, dir string, src lagosSource) (bool, error) {
+		l := &lagosFlow{ctx: ctx, t: t, env: sessions.SystemEnv(), dir: dir, ask: true, guided: true, src: src, runSignIn: signInRunner(t)}
 		if c, ok := t.(interface{ Closed() bool }); ok {
 			l.closed = c.Closed
 		}
@@ -157,11 +158,7 @@ func runInit(ctx context.Context, args []string) error {
 	sc := &sessions.Screen{
 		UI: u, In: in, Env: env, Version: version, Initial: r,
 		Interactive: interactive, Parallel: *parallel, Timeout: *timeout,
-		SignIn: func(ctx context.Context, argv []string) error {
-			cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-			cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-			return cmd.Run()
-		},
+		SignIn: runHere,
 	}
 	c, err := sc.Run(ctx)
 	if err != nil || c == nil {
@@ -256,8 +253,8 @@ func (f *flow) next(c *sessions.Choice) error {
 
 // awsLagos checks the account before a server there is asked for. When it is
 // not ready the flow ends, with what to do on the screen and in the report.
-func (f *flow) awsLagos() (bool, error) {
-	ready, err := f.lagos(f.ctx, f.t, f.dir)
+func (f *flow) awsLagos(src lagosSource) (bool, error) {
+	ready, err := f.lagos(f.ctx, f.t, f.dir, src)
 	if err != nil {
 		return false, err
 	}
@@ -517,7 +514,7 @@ func (f *flow) servers() error {
 		opt("Kubernetes", "plan only"),
 		opt("Servers in AWS Lagos", "checks your account, then plan only"))
 	if to == 3 {
-		if ok, err := f.awsLagos(); err != nil || !ok {
+		if ok, err := f.awsLagos(lagosSource{}); err != nil || !ok {
 			return err
 		}
 	}
@@ -729,7 +726,8 @@ func (f *flow) database(prefill string) error {
 		opt("A server without a database", "plan only"),
 		opt("AWS Lagos", "checks your account, then plan only"))
 	if to == 4 {
-		if ok, err := f.awsLagos(); err != nil || !ok {
+		size, _ := strconv.ParseInt(src.Catalog.Facts[dbcheck.FactSizeBytes], 10, 64)
+		if ok, err := f.awsLagos(lagosSource{Host: src.Target.Host, Port: src.Target.Port, Size: size}); err != nil || !ok {
 			return err
 		}
 	}
@@ -942,4 +940,23 @@ func plural(n int, rest, one, many string) string {
 func readLine(in *bufio.Reader) string {
 	line, _ := in.ReadString('\n')
 	return strings.TrimSpace(line)
+}
+
+// signInRunner runs a provider's own sign-in: in the full-screen interface
+// it gets the whole terminal until it ends; in line mode it runs in place.
+// Either way komolos does not see what is typed.
+func signInRunner(t term) func(ctx context.Context, argv []string) error {
+	if j, ok := t.(interface{ Exec(cmd *exec.Cmd) error }); ok {
+		return func(ctx context.Context, argv []string) error {
+			return j.Exec(exec.CommandContext(ctx, argv[0], argv[1:]...))
+		}
+	}
+	return runHere
+}
+
+// runHere runs a command in this terminal, with its input and output.
+func runHere(ctx context.Context, argv []string) error {
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd.Run()
 }

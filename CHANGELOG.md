@@ -30,6 +30,18 @@
   overlapping addresses, acceptance, routes each way, security group and
   network ACLs. Each command comes with its undo in the report.
 - `--roles DIR` writes an IAM policy for each job. Komolos makes no roles itself.
+- **Sign in to AWS** is the first choice when the Lagos check finds no working
+  login. It runs AWS's own sign-in (`aws login`, `aws sso login` or
+  `aws configure`) in the terminal, then checks again. Komolos does not see
+  what is typed.
+- Picking AWS Lagos in `init` asks whether a source at a private address is in
+  AWS too, works out the disk from the database's size, and asks for the CPUs,
+  once. **Write the commands and roles** saves them for the account's admin.
+- Profiles made by `aws login` are listed as logins.
+- The Komolos cloud shows what the work is doing: rain while reading and
+  checking, a downpour while data moves, a storm when a job fails or a move is
+  put back. It keeps still with `KOMOLOS_REDUCE_MOTION=1`.
+- `ctrl+k` (or `?`) lists what can be done from here, with its key.
 
 ### Changed
 

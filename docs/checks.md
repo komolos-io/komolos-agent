@@ -124,6 +124,29 @@ IDs filled in. It changes nothing itself: only commands that read are run, and
 `komolos-aws-lagos.md` (or JSON with `-o FILE.json`) lists each one. It does
 not prove that the login may start servers.
 
+### Signing in
+
+When the check finds no working login, the first choice is **Sign in to AWS**.
+It runs AWS's own sign-in in this terminal: `aws login` (aws 2.32 on), the
+login's own `aws sso login`, or `aws configure` on an older aws. Komolos does
+not see what you type, and checks again when it ends. A sign-in that does not
+finish brings the same choices back.
+
+### Inside init
+
+Pick **AWS Lagos** as the destination in `komolos-agent init` and the same
+check runs there, asking first, once, what it needs:
+
+- when the source has a private address: whether it is in AWS too, and which
+  region. Yes checks the peering to it;
+- the disk: twice the size the source database holds now, at least 20 GB. When
+  the size is not known, it asks;
+- how many CPUs. Enter skips it.
+
+**Check again** asks none of it again. **Write the commands and roles** saves
+the policies and `roles.md` in `komolos-aws-roles` beside `komolos.yaml`, for
+the account's admin. Nothing is sent to AWS.
+
 ### What the move needs
 
 `--cpus 16 --disk-gb 500` compares the account's limits with the move. When one

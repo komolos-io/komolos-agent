@@ -168,6 +168,10 @@ sso_account_id = 121212121212
 [sso-session renewer]
 sso_start_url = https://renew.awsapps.com/start
 
+[profile console]
+login_session = arn:aws:iam::101010101010:user/dev
+region = af-south-1
+
 [profile settings-only]
 region = eu-west-1
 output = json
@@ -289,6 +293,10 @@ func TestDetectAWS(t *testing.T) {
 	}
 	if tmp := find(t, r, AWS, "temp"); tmp.Kind != "temporary keys" || tmp.Status != Expired {
 		t.Errorf("temp: %+v", tmp)
+	}
+	if c := find(t, r, AWS, "console"); c.Kind != "console sign-in" || c.Account != "101010101010" || c.Identity != "dev" ||
+		strings.Join(SignInCommand(c), " ") != "aws login --profile console" {
+		t.Errorf("console: %+v", c)
 	}
 	if rn := find(t, r, AWS, "renew"); rn.Status != Active || rn.Expires == nil || rn.Expires.Year() != 2027 {
 		t.Errorf("renew should renew itself: %+v", rn)
