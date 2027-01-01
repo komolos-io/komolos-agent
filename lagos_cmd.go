@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,6 +26,17 @@ func runReady(ctx context.Context, args []string) error {
 	profile := fs.String("profile", "", "aws login to check (default: asked for when there are several)")
 	noInput := fs.Bool("no-input", false, "ask nothing: check once (exit code 3 when something is left to do)")
 	out := fs.String("o", "", "report file; .json gives JSON (default: komolos-aws-lagos.md here)")
+	need := awslagos.Account{}
+	fs.IntVar(&need.CPUs, "cpus", 0, "CPUs the move needs in Lagos")
+	fs.IntVar(&need.DiskGB, "disk-gb", 0, "disk the move needs in Lagos, in GB")
+	fs.StringVar(&need.VPC, "vpc", "", "network in Cape Town to use (default: the best one)")
+	src := awslagos.Source{}
+	fs.StringVar(&src.IP, "source-ip", "", "the source database's private address, when it is in AWS: checks the peering to it")
+	fs.StringVar(&src.Region, "source-region", "", "its region, such as eu-west-1")
+	fs.StringVar(&src.Profile, "source-profile", "", "aws login for its account (default: the same login)")
+	fs.StringVar(&src.VPC, "source-vpc", "", "its network, when several use that address")
+	fs.IntVar(&src.Port, "source-port", 5432, "its port")
+	roles := fs.String("roles", "", "also write an IAM policy for each job, and how to make the roles, into this folder")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "usage: komolos-agent --ready aws-lagos [options]")
 		fs.PrintDefaults()
@@ -35,9 +47,12 @@ func runReady(ctx context.Context, args []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
+	if err := sourceOptions(fs, &need, &src); err != nil {
+		return err
+	}
 	u := ui.New(os.Stdout)
 	lt := newLineTerm(u, bufio.NewReader(os.Stdin))
-	l := &lagosFlow{ctx: ctx, t: lt, closed: lt.Closed, env: sessions.SystemEnv(), profile: *profile, out: *out, dir: ".", ask: !*noInput}
+	l := &lagosFlow{need: need, roles: *roles, ctx: ctx, t: lt, closed: lt.Closed, env: sessions.SystemEnv(), profile: *profile, out: *out, dir: ".", ask: !*noInput}
 	u.Banner("AWS Lagos", version)
 	if !*noInput {
 		u.Text("Looks at your AWS account and lists what to turn on before servers can run in Lagos.")
@@ -58,6 +73,36 @@ func runReady(ctx context.Context, args []string) error {
 	return nil
 }
 
+// sourceOptions checks what was said about the source before AWS is asked.
+func sourceOptions(fs *flag.FlagSet, need *awslagos.Account, src *awslagos.Source) error {
+	if need.CPUs < 0 || need.DiskGB < 0 {
+		return errors.New("--cpus and --disk-gb can't be below zero")
+	}
+	given := ""
+	fs.Visit(func(f *flag.Flag) {
+		if strings.HasPrefix(f.Name, "source-") && f.Name != "source-ip" {
+			given = f.Name
+		}
+	})
+	if src.IP == "" {
+		if given != "" {
+			return fmt.Errorf("--%s needs --source-ip", given)
+		}
+		return nil
+	}
+	ip, err := netip.ParseAddr(src.IP)
+	switch {
+	case err != nil || !ip.Is4():
+		return fmt.Errorf("--source-ip %q is not an IPv4 address", src.IP)
+	case src.Region == "":
+		return errors.New("--source-ip needs --source-region")
+	case src.Port < 1 || src.Port > 65535:
+		return fmt.Errorf("--source-port %d is not a port", src.Port)
+	}
+	need.Source = src
+	return nil
+}
+
 // lagosFlow is the check as a stage: on its own, or inside the guided flow.
 type lagosFlow struct {
 	ctx      context.Context
@@ -68,6 +113,8 @@ type lagosFlow struct {
 	signIn   []string
 	out, dir string
 	ask      bool
+	need     awslagos.Account // what the move needs
+	roles    string           // folder for the IAM policies
 }
 
 // run checks, and checks again after each fix, until the account is ready
@@ -93,12 +140,22 @@ func (l *lagosFlow) run() (bool, error) {
 	}
 	for {
 		l.t.Section("Checking the account")
-		a := &awslagos.Account{Env: l.env, Profile: l.profile, SignIn: l.signIn}
+		acc := l.need
+		a := &acc
+		a.Env, a.Profile, a.SignIn = l.env, l.profile, l.signIn
 		r, err := a.Run(l.ctx, &lagosWatch{t: l.t})
 		if err != nil {
 			return false, err
 		}
 		l.show(r)
+		if l.roles != "" {
+			if p, err := a.WriteRoles(r, l.roles); err != nil {
+				l.t.Note(ui.Warn, "No roles written: "+err.Error())
+			} else {
+				l.t.Text("Roles: " + p)
+			}
+			l.t.Blank()
+		}
 		if r.Ready() || !l.ask {
 			return r.Ready(), nil
 		}
@@ -182,6 +239,9 @@ func (w *lagosWatch) Result(c awslagos.Check) {
 		for _, s := range wrap(f, wrapAt) {
 			w.t.Line("", s)
 		}
+	}
+	if len(c.Undo) > 0 {
+		w.t.Line("", "How to undo it is in the report.")
 	}
 }
 

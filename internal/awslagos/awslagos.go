@@ -52,6 +52,8 @@ type Check struct {
 	// Fix is what to do, one line each. A line that starts with two spaces
 	// is a command to copy.
 	Fix []string `json:"fix,omitempty"`
+	// Undo takes the fix back. It is for the report; the screen points there.
+	Undo []string `json:"undo,omitempty"`
 	// Raw is AWS's own words, when it refused.
 	Raw string `json:"error,omitempty"`
 }
@@ -77,7 +79,11 @@ type Report struct {
 	Zones     []string  `json:"zones,omitempty"`
 	Sizes     []string  `json:"server_sizes,omitempty"`
 	Subnets   []Subnet  `json:"subnets,omitempty"`
-	Commands  []string  `json:"commands"`
+	// Source is where the old database was found, when it is in AWS.
+	Source *Found `json:"source,omitempty"`
+	// MayNot is what this login may not do itself to prepare the account.
+	MayNot   []string `json:"may_not,omitempty"`
+	Commands []string `json:"commands"`
 }
 
 // Ready reports whether servers can be started in Lagos now.
@@ -131,7 +137,16 @@ type Account struct {
 	SignIn  []string
 	Timeout time.Duration
 
+	// VPC is the network in Cape Town to use; empty takes the best one.
+	VPC string
+	// CPUs and DiskGB are what the move needs in Lagos; 0 when not said.
+	CPUs, DiskGB int
+	// Source is the old database, when it runs in AWS too.
+	Source *Source
+
 	report *Report
+	best   *Subnet      // the network in Lagos a server would go in
+	tables []routeTable // Cape Town's
 }
 
 // Run makes the checks in order, and stops where the next ones could not
@@ -139,16 +154,23 @@ type Account struct {
 func (a *Account) Run(ctx context.Context, w Watcher) (*Report, error) {
 	r := &Report{Schema: 1, CheckedAt: a.Env.Now().Truncate(time.Second), Login: a.Profile}
 	a.report = r
-	steps := []struct {
+	a.best, a.tables = nil, nil
+	type step struct {
 		name string
 		run  func(context.Context) (Check, bool)
-	}{
+	}
+	steps := []step{
 		{"AWS tool", a.tool},
 		{"Signed in", a.signedIn},
 		{"Lagos", a.zone},
 		{"Server sizes", a.sizes},
 		{"Server limit", a.limit},
 		{"Network", a.network},
+		{"Disk and addresses", a.room},
+		{"Access", a.access},
+	}
+	if a.Source != nil {
+		steps = append(steps[:7], append([]step{{"Peering", a.peering}}, steps[7:]...)...)
 	}
 	for i, s := range steps {
 		stop := w.Start(s.name)
@@ -176,8 +198,29 @@ func (r *Report) add(c Check, w Watcher) {
 	if c.ID == "" {
 		c.ID = id(c.Name)
 	}
+	c.Fix, c.Undo = splitUndo(c.Fix)
 	r.Checks = append(r.Checks, c)
 	w.Result(c)
+}
+
+// undo marks the line that says how to take back the command before it.
+const undo = "To undo"
+
+// splitUndo takes those lines, and the command after each, out of fix.
+func splitUndo(fix []string) (do, back []string) {
+	for i := 0; i < len(fix); i++ {
+		if !strings.HasPrefix(fix[i], undo) {
+			do = append(do, fix[i])
+			continue
+		}
+		if fix[i] != undo+":" {
+			back = append(back, fix[i])
+		}
+		if i++; i < len(fix) {
+			back = append(back, fix[i])
+		}
+	}
+	return do, back
 }
 
 func id(name string) string { return strings.ReplaceAll(strings.ToLower(name), " ", "-") }
@@ -292,11 +335,15 @@ func (a *Account) zone(ctx context.Context) (Check, bool) {
 // Both come first: a long line that is copied broken then fails, instead of
 // running without them.
 func (a *Account) command(region, line string) string {
+	return a.commandAs(a.Profile, region, line)
+}
+
+func (a *Account) commandAs(profile, region, line string) string {
 	// The default login goes unnamed only where aws would pick it anyway.
 	other := a.Env.Getenv("AWS_ACCESS_KEY_ID") != "" || a.Env.Getenv("AWS_PROFILE") != "" || a.Env.Getenv("AWS_DEFAULT_PROFILE") != ""
 	login := ""
-	if a.Profile != "" && (a.Profile != "default" || other) {
-		login = "--profile " + quoted(a.Profile) + " "
+	if profile != "" && (profile != "default" || other) {
+		login = "--profile " + quoted(profile) + " "
 	}
 	return "  aws " + login + "--region " + region + " " + line
 }
@@ -370,12 +417,7 @@ func (a *Account) sizes(ctx context.Context) (Check, bool) {
 
 // limit: how many CPUs the account may run. New accounts start low.
 func (a *Account) limit(ctx context.Context) (Check, bool) {
-	var q struct{ Quota struct{ Value float64 } }
-	args := []string{"--service-code", "ec2", "--quota-code", quotaCode}
-	err := a.call(ctx, &q, Region, append([]string{"service-quotas", "get-service-quota"}, args...)...)
-	if err != nil && classify(err).code == "NoSuchResourceException" { // never changed: the default applies
-		err = a.call(ctx, &q, Region, append([]string{"service-quotas", "get-aws-default-service-quota"}, args...)...)
-	}
+	value, err := a.quota(ctx, "ec2", quotaCode)
 	if err != nil {
 		return classify(err).soft("servicequotas:GetServiceQuota"), true
 	}
@@ -385,7 +427,7 @@ func (a *Account) limit(ctx context.Context) (Check, bool) {
 	if err != nil {
 		return classify(err).soft("ec2:DescribeInstances"), true
 	}
-	allowed, inUse := int(q.Quota.Value), cpus(used)
+	allowed, inUse := int(value), cpus(used)
 	left := max(allowed-inUse, 0)
 	v := fmt.Sprintf("%d CPUs allowed", allowed)
 	if allowed == 1 {
@@ -394,15 +436,21 @@ func (a *Account) limit(ctx context.Context) (Check, bool) {
 	if inUse > 0 {
 		v += fmt.Sprintf(", %d in use", inUse)
 	}
-	ask := []string{"Ask AWS for more now; it can take days. Change 32 to the CPUs you need:",
-		a.command(Region, "service-quotas request-service-quota-increase --service-code ec2 --quota-code "+quotaCode+" --desired-value 32")}
+	if a.CPUs > 0 {
+		if left < a.CPUs {
+			return fail(fmt.Sprintf("%s: %d needed.", v, a.CPUs), a.more(ctx, "ec2", quotaCode, inUse+a.CPUs, "")...), true
+		}
+		return pass(fmt.Sprintf("%s, %d needed", v, a.CPUs)), true
+	}
+	if left >= fewCPUs {
+		return pass(v), true
+	}
+	ask := a.more(ctx, "ec2", quotaCode, 32, "Change 32 to the CPUs you need:")
 	switch {
 	case left < 2: // the smallest sizes in Lagos have 2
 		return fail(v+": no room for even one server.", ask...), true
-	case left < fewCPUs:
-		return warn(v+": room for small servers only.", ask...), true
 	}
-	return pass(v), true
+	return warn(v+": room for small servers only.", ask...), true
 }
 
 // cpus adds up the running servers that count towards the limit: bought by
@@ -449,6 +497,9 @@ func (a *Account) network(ctx context.Context) (Check, bool) {
 	}
 	taken := map[string][]string{}
 	for _, v := range s.Subnets {
+		if a.VPC != "" && v.VpcId != a.VPC {
+			continue
+		}
 		taken[v.VpcId] = append(taken[v.VpcId], v.CidrBlock)
 		if lagos[v.SubnetId] {
 			a.report.Subnets = append(a.report.Subnets, Subnet{ID: v.SubnetId, VPC: v.VpcId, CIDR: v.CidrBlock, Free: v.AvailableIpAddressCount})
@@ -459,8 +510,10 @@ func (a *Account) network(ctx context.Context) (Check, bool) {
 	}
 	var rt struct{ RouteTables []routeTable }
 	if err := a.call(ctx, &rt, Region, "ec2", "describe-route-tables"); err != nil {
+		a.best = &a.report.Subnets[0]
 		return classify(err).soft("ec2:DescribeRouteTables"), true
 	}
+	a.tables = rt.RouteTables
 	best := &a.report.Subnets[0]
 	for i := range a.report.Subnets {
 		n := &a.report.Subnets[i]
@@ -469,6 +522,7 @@ func (a *Account) network(ctx context.Context) (Check, bool) {
 			best = n
 		}
 	}
+	a.best = best
 	v := best.ID + ", " + best.CIDR + ", "
 	if len(a.report.Subnets) > 1 {
 		v = fmt.Sprintf("%d in Lagos, best %s", len(a.report.Subnets), v)
@@ -478,6 +532,11 @@ func (a *Account) network(ctx context.Context) (Check, bool) {
 		return fail(v+"but every address in it is taken.", "Make another subnet in Lagos."), true
 	case best.Out == "":
 		c := a.noWayOut(ctx, rt.RouteTables, best)
+		if a.Source != nil && c.Raw == "" { // the copy goes over the peering
+			c.State, c.Mark = "warn", ui.Warn
+			c.Value = v + "no way to the internet, which servers need for updates. The copy can use the peering."
+			return c, true
+		}
 		c.Value = v + "but it has no way out, so servers in it can't copy from the old side."
 		return c, true
 	}
@@ -501,7 +560,7 @@ type routeTable struct {
 		SubnetId string //nolint:revive
 	}
 	Routes []struct {
-		DestinationCidrBlock, GatewayId, NatGatewayId, TransitGatewayId, NetworkInterfaceId, State string //nolint:revive
+		DestinationCidrBlock, GatewayId, NatGatewayId, TransitGatewayId, NetworkInterfaceId, VpcPeeringConnectionId, State string //nolint:revive
 	}
 }
 
@@ -600,6 +659,17 @@ func (a *Account) noSubnet(ctx context.Context, taken map[string][]string) Check
 	if err := a.call(ctx, &v, Region, "ec2", "describe-vpcs"); err != nil {
 		return classify(err).check("ec2:DescribeVpcs")
 	}
+	if a.VPC != "" {
+		mine := v.Vpcs[:0]
+		for _, n := range v.Vpcs {
+			if n.VpcId == a.VPC {
+				mine = append(mine, n)
+			}
+		}
+		if v.Vpcs = mine; len(mine) == 0 {
+			return fail("There is no network "+a.VPC+" in Cape Town.", "Check --vpc.")
+		}
+	}
 	if len(v.Vpcs) == 0 {
 		return fail(none, "Make a network in Cape Town first, then check again:", a.command(Region, "ec2 create-default-vpc"))
 	}
@@ -651,12 +721,16 @@ func after(p netip.Prefix) netip.Prefix {
 
 // call runs one read-only aws command and reads its answer.
 func (a *Account) call(ctx context.Context, into any, region string, args ...string) error {
+	return a.callAs(ctx, a.Profile, into, region, args...)
+}
+
+func (a *Account) callAs(ctx context.Context, profile string, into any, region string, args ...string) error {
 	if !readOnly(args) {
 		return fmt.Errorf("refusing to run aws %s: not read-only", strings.Join(args, " "))
 	}
 	args = append(append([]string{}, args...), "--region", region, "--output", "json", "--cli-connect-timeout", "10", "--cli-read-timeout", "30")
-	if a.Profile != "" {
-		args = append(args, "--profile", a.Profile)
+	if profile != "" {
+		args = append(args, "--profile", profile)
 	}
 	// Logins from AWS's older worldwide sign-in address are refused in
 	// regions that start off, such as Cape Town; the regional one works.
@@ -684,10 +758,13 @@ func (a *Account) call(ctx context.Context, into any, region string, args ...str
 var errSlow = errors.New("Connect timeout: no answer in time")
 
 // readOnly is the guard on every command: AWS names its reading calls
-// describe-, get- and list-.
+// describe-, get- and list-. The one other is the question what a login may do.
 func readOnly(args []string) bool {
 	if len(args) < 2 {
 		return false
+	}
+	if args[0] == "iam" && args[1] == "simulate-principal-policy" {
+		return true
 	}
 	for _, p := range []string{"describe-", "get-", "list-"} {
 		if strings.HasPrefix(args[1], p) {

@@ -23,6 +23,13 @@
 - Changing the source's tables while it copies stops the copy and says which.
 - Saved (materialized) views are filled on the destination.
 - [What works today](docs/support.md): what was tried, on what.
+- `--ready aws-lagos` also checks the disk and address limits, and whether this
+  login may run the commands. `--cpus` and `--disk-gb` compare the limits with
+  the move, and a request AWS has not answered yet is not asked for twice.
+- `--source-ip` and `--source-region` check the VPC peering to a source in AWS:
+  overlapping addresses, acceptance, routes each way, security group and
+  network ACLs. Each command comes with its undo in the report.
+- `--roles DIR` writes an IAM policy for each job. Komolos makes no roles itself.
 
 ### Changed
 

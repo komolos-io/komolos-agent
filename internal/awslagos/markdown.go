@@ -33,6 +33,16 @@ func (r *Report) Markdown() string {
 				p("%s\n", f)
 			}
 		}
+		if len(c.Undo) > 0 {
+			p("To undo:\n")
+			for _, f := range c.Undo {
+				if strings.HasPrefix(f, "  ") {
+					p("```sh\n%s\n```\n", strings.TrimSpace(f))
+				} else {
+					p("%s\n", f)
+				}
+			}
+		}
 		if c.Raw != "" {
 			p("AWS's own words: `%s`", strings.ReplaceAll(firstLine(c.Raw), "`", "'"))
 		}
@@ -61,7 +71,7 @@ func (r *Report) Markdown() string {
 		p("%s", strings.Join(r.Sizes, ", "))
 	}
 	p("\n## What this check ran\n")
-	p("Each of these only reads. They do not prove that this login may start servers.\n")
+	p("Each of these only reads. Access is what IAM says it would allow, not proof: nothing was tried.\n")
 	p("```sh")
 	for _, c := range r.Commands {
 		p("%s", c)
