@@ -15,7 +15,9 @@ import (
 )
 
 const (
-	panelW = 30
+	// minW and minH are the smallest window the screen is drawn in.
+	minW, minH = 40, 12
+	panelW     = 30
 	labelW = 22
 	// measureW is as wide as a view gets: longer lines are hard to read.
 	measureW = 112
@@ -115,7 +117,10 @@ func (m *Model) draw() string {
 	if m.probe != nil {
 		m.probe()
 	}
-	w, h := max(m.w, 40), max(m.h, 12)
+	if m.w > 0 && m.h > 0 && (m.w < minW || m.h < minH) {
+		return m.tooSmall()
+	}
+	w, h := max(m.w, minW), max(m.h, minH)
 	bodyH := h - 2
 	var b strings.Builder
 	b.WriteString(fit(m.header(w), w) + "\n")
@@ -137,6 +142,20 @@ func (m *Model) draw() string {
 		paneW -= 2
 	}
 	right := rows(m.pane(min(paneW, measureW), bodyH), bodyH)
+	if m.palette != nil {
+		body := make([]string, bodyH)
+		for i := range body {
+			if pw > 0 {
+				body[i] = fit(left[i], pw) + "  "
+			}
+			body[i] += right[i]
+		}
+		for _, l := range overlay(body, m.paletteBox(w, bodyH), w) {
+			b.WriteString(fit(l, w) + "\n")
+		}
+		b.WriteString(fit(m.status(w), w))
+		return b.String()
+	}
 	for i := 0; i < bodyH; i++ {
 		if pw > 0 {
 			b.WriteString(fit(left[i], pw) + sLine.Render("│ "))
@@ -160,7 +179,7 @@ func (m *Model) several() bool {
 }
 
 func (m *Model) header(w int) string {
-	brand := " " + sStrong.Render("◆") + sTitle.Render(" Komolos") + "  " + sDim.Render(moveName(m.o.Dir))
+	brand := " " + cloudMark + sTitle.Render(" Komolos") + "  " + sDim.Render(moveName(m.o.Dir))
 	running, waiting := m.busy()
 	// The job in view shows its own state; the header counts the others.
 	if j := m.focus.job; j != nil && j.brief().state == Waiting {
@@ -189,7 +208,17 @@ func (m *Model) status(w int) string {
 	if m.focus.job != nil {
 		left += sFaint.Render(m.focus.job.brief().run)
 	}
-	keys := m.keys() + " "
+	keys := m.keys()
+	if m.palette == nil && m.consent == nil && !m.final() {
+		more := keys + sLine.Render("  ·  ") + keyHint("ctrl+k", "more")
+		if keys == "" {
+			more = keyHint("ctrl+k", "more")
+		}
+		if lipgloss.Width(left)+lipgloss.Width(more)+3 <= w {
+			keys = more
+		}
+	}
+	keys += " "
 	if m.flash != "" && time.Since(m.flashAt) < 6*time.Second {
 		left = " " + sAmber.Render(m.flash)
 		if lipgloss.Width(left)+lipgloss.Width(keys)+1 > w {
@@ -219,6 +248,9 @@ func (m *Model) keys() string {
 		tab = append([]string{"pgdn", "newer"}, tab...)
 	}
 	hint := func(pairs ...string) string { return keyHint(append(pairs, tab...)...) }
+	if m.palette != nil {
+		return keyHint("↑↓", "move", "⏎", "run", "esc", "close")
+	}
 	if v := m.consent; v != nil {
 		if v.doc != "" {
 			return keyHint("↑↓", "scroll", "space", "next page", "esc", "back")
@@ -468,46 +500,46 @@ func (m *Model) homePane(w, h int) []string {
 	return append(append(out, list...), foot...)
 }
 
-// masthead is the wordmark, where there is room for it.
+// masthead is the mark and the wordmark, where there is room for them. The
+// cloud rains while any job runs.
 func (m *Model) masthead(w, h int) []string {
 	if w < 60 || h < 24 {
 		return nil
 	}
+	sky := calm
+	if running, _ := m.busy(); running > 0 {
+		sky = drizzle
+	}
 	out := []string{""}
-	for _, l := range m.wordmark() {
+	for _, l := range beside(m.markArt(5, sky), m.wordmark(), 3) {
 		out = append(out, "  "+l)
 	}
 	return out
 }
 
-// welcome is the wordmark and what is moving home, shown while the first read
-// runs.
+// welcome is the mark, raining, and the wordmark, shown while the first
+// read runs. A small window has the words and a falling drop.
 func (m *Model) welcome(w, h int) []string {
-	out := append(m.masthead(w, h), "")
-	if h >= 24 {
-		left, right, pathRow, dots := ui.Scene()
-		at := float64(phase(m.frame/2, dots+3))
-		if m.still {
-			at = 2
-		}
-		for i := range left {
-			mid := strings.Repeat(" ", 2+2*dots+2)
-			if i == pathRow {
-				var b strings.Builder
-				b.WriteString("  ")
-				for d := 0; d < dots; d++ {
-					c := blend(cLine, cAccent, near(float64(d)-at, 2.5))
-					b.WriteString(lipgloss.NewStyle().Foreground(c).Render("●") + " ")
-				}
-				b.WriteString(sDim.Render("▸ "))
-				mid = b.String()
-			}
-			out = append(out, "  "+sDim.Render(left[i])+mid+sAccent.Render(right[i]))
-		}
-		out = append(out, "")
+	hello := sTitle.Render("Welcome to Komolos. Let's bring your systems home.")
+	doing := m.rain1() + " " + m.glow(phrase(KindDiscover, m.frame))
+	if h < 20 || w < 40 {
+		return []string{"", "  " + hello, "", "  " + doing}
 	}
-	return append(out, "  "+sTitle.Render("Welcome to Komolos. Let's bring your systems home."), "",
-		"  "+m.pulse()+" "+m.glow(phrase(KindDiscover, m.frame)))
+	art := m.markArt(9, drizzle)
+	if w < 2+markCells(9)+4+44 {
+		out := []string{""}
+		for _, l := range art {
+			out = append(out, "  "+l)
+		}
+		return append(out, "", "  "+hello, "", "  "+doing)
+	}
+	words := append([]string{""}, m.wordmark()...)
+	words = append(words, "", "", hello, "", doing)
+	out := []string{"", ""}
+	for _, l := range beside(art, words, 4) {
+		out = append(out, "  "+l)
+	}
+	return out
 }
 
 // tracker names the stages: those done, the one under way, those to come. A
@@ -610,6 +642,9 @@ func (m *Model) jobPane(j *Job, w, h int) []string {
 				body = append(body, m.renderLine(*l.folded, w)...)
 			}
 		}
+		if s.state == Failed && i == len(s.lines)-1 && l.kind == kNote && l.value == s.err {
+			continue // the storm at the foot says it
+		}
 		if !folded && i != live { // the live step is the line at the foot
 			body = append(body, m.fade(m.renderLine(l, w), born)...)
 		}
@@ -688,30 +723,89 @@ func (m *Model) renderLine(l line, w int) []string {
 	return []string{""}
 }
 
-// bottom is what sits under a job's lines: its question, its spinner, or
-// how it ended.
+// bottom is what sits under a job's lines: its question, the mark raining
+// while it works, or a storm when it failed.
 func (m *Model) bottom(j *Job, s snapshot, w int) []string {
 	if p := s.prompt; p != nil {
 		return m.promptBox(p, w)
+	}
+	if s.state == Failed {
+		return m.stormFoot(s, w)
 	}
 	if s.state != Running {
 		return nil
 	}
 	elapsed := ui.Duration(time.Since(s.started).Truncate(time.Second))
+	if time.Since(s.started) < time.Second {
+		elapsed = ""
+	}
 	what, status := phrase(j.Kind, m.frame), s.status
 	if i := lastLive(s); i >= 0 {
 		what, status = s.lines[i].label, s.lines[i].value
 	}
-	line := "  " + m.pulse() + " " + m.glow(m.addr(what)) + "  "
-	if t, ok := share(status); ok {
-		line += bar(t, 16) + "  "
+	// The weather is what the work is doing: drizzle while it reads and
+	// checks, a downpour while data moves by a measured share, a storm while
+	// things are being put back.
+	sky := drizzle
+	t, measured := share(status)
+	if measured {
+		sky = downpour
 	}
-	line += sDim.Render(m.addr(status))
-	if time.Since(s.started) < time.Second {
-		elapsed = ""
+	if m.stopping {
+		sky, what = storm, "Putting things back"
 	}
-	right := sFaint.Render(elapsed) + " "
-	return []string{"", fit(line, w-lipgloss.Width(right)-1) + " " + right, ""}
+	progress := sDim.Render(m.addr(status))
+	if measured {
+		progress = bar(t, 16) + "  " + progress
+	}
+	if m.h < 22 || w < 50 {
+		line := "  " + m.rain1() + " " + m.glow(m.addr(what)) + "  " + progress
+		right := sFaint.Render(elapsed) + " "
+		return []string{"", fit(line, w-lipgloss.Width(right)-1) + " " + right, ""}
+	}
+	textW := w - 2 - markCells(loaderH) - 3
+	head := m.glow(m.addr(what))
+	if elapsed != "" {
+		head += sFaint.Render("  ·  " + elapsed)
+	}
+	words := []string{"", fit(head, textW), fit(progress, textW), ""}
+	out := []string{""}
+	for _, l := range beside(m.markArt(loaderH, sky), words, 3) {
+		out = append(out, "  "+l)
+	}
+	return append(out, "")
+}
+
+// loaderH is how tall the mark is at the foot of a job that works.
+const loaderH = 4
+
+// stormFoot is a job that failed: the mark in a storm that passes, and what
+// went wrong beside it.
+func (m *Model) stormFoot(s snapshot, w int) []string {
+	age := int(time.Since(s.ended) / tick)
+	still := m.still || age >= stormFrames
+	textW := max(w-2-markCells(loaderH)-3, 16)
+	words := []string{""}
+	for i, l := range wrap(s.err, textW-2) {
+		p := "  "
+		if i == 0 {
+			p = mark(ui.Fail) + " "
+		}
+		words = append(words, p+sRed.Render(l))
+	}
+	if m.h < 22 || w < 50 {
+		out := []string{""}
+		for _, l := range words[1:] {
+			out = append(out, "  "+l)
+		}
+		return append(out, "")
+	}
+	words = words[:min(len(words), loaderH)]
+	out := []string{""}
+	for _, l := range beside(drawMark(loaderH, storm, age, still), words, 3) {
+		out = append(out, "  "+l)
+	}
+	return append(out, "")
 }
 
 func (m *Model) promptBox(p *prompt, w int) []string {
@@ -868,4 +962,52 @@ func nonEmpty(ss ...string) []string {
 		}
 	}
 	return out
+}
+
+// tooSmall is the whole screen when the window is smaller than minW by minH:
+// one line, in the middle, saying so. Nothing stops meanwhile.
+func (m *Model) tooSmall() string {
+	msg := []string{"Make the window larger.", fmt.Sprintf("%d by %d at least.", minW, minH)}
+	var out []string
+	for range max((m.h-len(msg))/2, 0) {
+		out = append(out, "")
+	}
+	for _, l := range msg {
+		pad := max((m.w-lipgloss.Width(l))/2, 0)
+		out = append(out, fit(strings.Repeat(" ", pad)+sDim.Render(l), m.w))
+	}
+	return strings.Join(rows(out, m.h), "\n")
+}
+
+// overlay puts box over the middle of body, a third of the way down, with
+// the lines behind it greyed out.
+func overlay(body, box []string, w int) []string {
+	bw := 0
+	for _, l := range box {
+		bw = max(bw, lipgloss.Width(l))
+	}
+	x := max((w-bw)/2, 0)
+	y := max(min((len(body)-len(box))/3, len(body)-len(box)), 0)
+	out := make([]string, len(body))
+	for i, l := range body {
+		out[i] = sLine.Render(ansi.Strip(l))
+		if k := i - y; k >= 0 && k < len(box) {
+			plain := ansi.Strip(l)
+			left := sLine.Render(ansi.Truncate(plain, x, ""))
+			left += strings.Repeat(" ", max(x-lipgloss.Width(left), 0))
+			right := sLine.Render(ansi.TruncateLeft(plain, x+lipgloss.Width(box[k]), ""))
+			out[i] = left + box[k] + right
+		}
+	}
+	return out
+}
+
+// final reports whether the job in view is asking the question that cannot
+// be taken back: nothing else is offered then.
+func (m *Model) final() bool {
+	if m.focus.job == nil {
+		return false
+	}
+	p := m.focus.job.brief().prompt
+	return p != nil && p.final
 }

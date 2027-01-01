@@ -112,6 +112,8 @@ type Model struct {
 	scroll, page, above int
 
 	consent *consentView
+	// palette, when open, is the list of commands (ctrl+k).
+	palette *paletteView
 	// still keeps everything from moving; stopping is after quit, while the
 	// moves undo; faults counts what was caught.
 	still, stopping bool
@@ -181,6 +183,9 @@ func (m *Model) moving() bool {
 		s := j.brief()
 		if s.state == Running || m.reveal[j] < s.n {
 			return true
+		}
+		if s.state == Failed && time.Since(s.ended) < stormFrames*tick {
+			return true // the storm is passing
 		}
 		if b := m.born[j]; len(b) > 0 && m.frame-b[len(b)-1] < fadeFrames {
 			return true
@@ -427,6 +432,13 @@ func (m *Model) key(k tea.KeyMsg) tea.Cmd {
 	}
 	if m.consent != nil {
 		return m.consentKey(s)
+	}
+	if m.palette != nil {
+		return m.paletteKey(k)
+	}
+	if s == "ctrl+k" || (s == "?" && !m.typing()) {
+		m.palette = &paletteView{}
+		return nil
 	}
 	armed := m.quitArmed
 	m.quitArmed = false
