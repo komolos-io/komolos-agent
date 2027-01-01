@@ -130,3 +130,44 @@ func TestSmallWindowSaysSo(t *testing.T) {
 		t.Errorf("%q", v)
 	}
 }
+
+// In a narrow window the keys give way one at a time, so how to quit is
+// still said while a job runs.
+func TestNarrowWindowStillSaysHowToQuit(t *testing.T) {
+	h := newHarness(t, func(ctx context.Context, j *Job, c *sessions.Choice) error {
+		live := j.Start("Copying", "0.8 GB of 9.0 GB")
+		<-ctx.Done()
+		live.Done(0, "")
+		return ctx.Err()
+	})
+	h.press("1")
+	for h.m.focus.job.brief().state != Running {
+		time.Sleep(5 * time.Millisecond)
+	}
+	for _, w := range []int{40, 46, 60, 80} {
+		h.m.Update(tea.WindowSizeMsg{Width: w, Height: 16})
+		ls := strings.Split(ansi.Strip(h.view()), "\n")
+		if last := ls[len(ls)-1]; !strings.Contains(last, "q quit") || lipgloss.Width(last) > w {
+			t.Errorf("at %d: %q", w, last)
+		}
+	}
+	if got := fitKeys([]string{"↑↓", "move", "⏎", "pick", "ctrl+o", "all steps", "esc", "home", "ctrl+k", "more"}, 24); got != keyHint("↑↓", "move", "⏎", "pick") {
+		t.Errorf("%q", ansi.Strip(got))
+	}
+}
+
+// A path longer than a line is cut after a slash, and fills the line it
+// starts on.
+func TestLongPathBreaksAtASlash(t *testing.T) {
+	got := wrap(`Report: C:\Users\ada\AppData\Local\Temp\show\move2\komolos-aws-lagos.md`, 40)
+	want := []string{`Report: C:\Users\ada\AppData\Local\Temp\`, `show\move2\komolos-aws-lagos.md`}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("%q", got)
+	}
+	if got := wrap("postgresql://app@db1:5432/shop is there", 20); got[0] != "postgresql://" || got[1] != "app@db1:5432/shop is" {
+		t.Errorf("%q", got)
+	}
+	if got := wrap(strings.Repeat("x", 25), 10); len(got) != 3 || got[0] != strings.Repeat("x", 10) {
+		t.Errorf("%q", got)
+	}
+}

@@ -139,7 +139,7 @@ check runs there, asking first, once, what it needs:
 
 - when the source has a private address: whether it is in AWS too, and which
   region. Yes checks the peering to it;
-- the disk: twice the size the source database holds now, at least 20 GB. When
+- the disk: twice the size the source database holds now, at least 20 GiB. When
   the size is not known, it asks;
 - how many CPUs. Enter skips it.
 
@@ -149,7 +149,8 @@ the account's admin. Nothing is sent to AWS.
 
 ### What the move needs
 
-`--cpus 16 --disk-gb 500` compares the account's limits with the move. When one
+`--cpus 16 --disk-gb 500` compares the account's limits with the move. The disk
+is in GiB, as AWS counts it. When one
 is too low the command asks AWS for the right number, unless a request for it
 is already waiting.
 

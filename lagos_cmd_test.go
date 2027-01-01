@@ -90,6 +90,13 @@ func TestLagosSignsIn(t *testing.T) {
 	if !strings.Contains(out, "1  ·  Sign in to AWS") || !strings.Contains(out, "does not see what you type") {
 		t.Error(out)
 	}
+	// Before the sign-in, the checks left for after it are one line, and
+	// the result names what failed.
+	first := out[:strings.Index(out, "What next?")]
+	if strings.Count(first, "once that is done") != 1 || !strings.Contains(first, "Not checked yet") ||
+		!strings.Contains(first, "1 thing to do: Signed in. Then check again") {
+		t.Error(out)
+	}
 	// Signed in now, with an account number: the roles can be written.
 	if !strings.Contains(out, "Write the commands and roles") || strings.Count(out, "Sign in to AWS") != 1 {
 		t.Error(out)
@@ -150,10 +157,10 @@ func TestLagosAsksOnce(t *testing.T) {
 			t.Errorf("%q asked %d times\n%s", q, n, out)
 		}
 	}
-	if strings.Contains(out, "How much disk") || !strings.Contains(out, "36 GB: twice the 18.0 GB") {
+	if strings.Contains(out, "How much disk") || !strings.Contains(out, "34 GiB: twice the 16.8 GiB") {
 		t.Error(out)
 	}
-	if s := l.need.Source; s == nil || s.IP != "10.0.3.7" || s.Port != 5433 || s.Region != "eu-west-1" || l.need.CPUs != 4 || l.need.DiskGB != 36 {
+	if s := l.need.Source; s == nil || s.IP != "10.0.3.7" || s.Port != 5433 || s.Region != "eu-west-1" || l.need.CPUs != 4 || l.need.DiskGB != 34 {
 		t.Errorf("needs %+v, source %+v", l.need, l.need.Source)
 	}
 	if n := aws.count("sts get-caller-identity"); n != 2 {

@@ -111,15 +111,22 @@ func (r *Report) Count(state string) int {
 	return n
 }
 
-// Verdict is the report in one line.
+// Verdict is the report in one line. It names what failed, so the line
+// says it even when the failed check has gone by on the screen.
 func (r *Report) Verdict() string {
-	switch n := r.Count("fail"); {
+	var failed []string
+	for _, c := range r.Checks {
+		if c.State == "fail" {
+			failed = append(failed, c.Name)
+		}
+	}
+	switch n := len(failed); {
 	case n == 1 && r.Count("waiting") > 0:
-		return "Not ready yet: 1 thing to do, then check again for the rest."
+		return "Not ready yet. 1 thing to do: " + failed[0] + ". Then check again for the rest."
 	case n == 1:
-		return "Not ready yet: 1 thing to do."
+		return "Not ready yet. 1 thing to do: " + failed[0] + "."
 	case n > 1:
-		return fmt.Sprintf("Not ready yet: %d things to do.", n)
+		return fmt.Sprintf("Not ready yet. %d things to do: %s.", n, strings.Join(failed, ", "))
 	case r.Count("warn") > 0:
 		return "Ready for servers in Lagos. Look at the marked lines first."
 	}
@@ -147,6 +154,7 @@ type Account struct {
 	// VPC is the network in Cape Town to use; empty takes the best one.
 	VPC string
 	// CPUs and DiskGB are what the move needs in Lagos; 0 when not said.
+	// DiskGB is in GiB, as AWS counts disks.
 	CPUs, DiskGB int
 	// Source is the old database, when it runs in AWS too.
 	Source *Source

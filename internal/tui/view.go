@@ -53,8 +53,9 @@ func padR(s string, n int) string {
 }
 
 // wrap breaks s into lines of at most w cells, at spaces only, so an
-// address is never split at its dots or dashes; a word longer than a line
-// is cut.
+// address is never split at its dots or dashes. A word longer than a line,
+// such as a path, is cut after a slash where it has one, filling the line
+// it starts on; only a word without one is cut at the edge.
 func wrap(s string, w int) []string {
 	if w < 8 {
 		w = 8
@@ -63,11 +64,24 @@ func wrap(s string, w int) []string {
 	cur := ""
 	for _, word := range strings.Fields(s) {
 		for lipgloss.Width(word) > w {
+			room := w
 			if cur != "" {
-				out, cur = append(out, cur), ""
+				room = w - lipgloss.Width(cur) - 1
 			}
-			out = append(out, ansi.Truncate(word, w, ""))
-			word = ansi.TruncateLeft(word, w, "")
+			n := cutAfterSlash(word, room)
+			if n == 0 && cur != "" {
+				out, cur = append(out, cur), ""
+				continue
+			}
+			if n == 0 {
+				n = w
+			}
+			head := ansi.Truncate(word, n, "")
+			if cur != "" {
+				head = cur + " " + head
+			}
+			out, cur = append(out, head), ""
+			word = ansi.TruncateLeft(word, n, "")
 		}
 		switch {
 		case cur == "":
@@ -82,6 +96,20 @@ func wrap(s string, w int) []string {
 		out = append(out, cur)
 	}
 	return out
+}
+
+// cutAfterSlash is how many cells of word come up to and with its last
+// slash or backslash within room cells, or 0 when there is none.
+func cutAfterSlash(word string, room int) int {
+	if room < 1 {
+		return 0
+	}
+	plain := ansi.Strip(ansi.Truncate(word, room, ""))
+	i := strings.LastIndexAny(plain, `/\`)
+	if i < 0 {
+		return 0
+	}
+	return lipgloss.Width(plain[:i+1])
 }
 
 // spread puts right at the far end of a line w wide.
@@ -208,24 +236,41 @@ func (m *Model) status(w int) string {
 	if m.focus.job != nil {
 		left += sFaint.Render(m.focus.job.brief().run)
 	}
-	keys := m.keys()
+	pairs := m.keys()
 	if m.palette == nil && m.consent == nil && !m.final() {
-		more := keys + sLine.Render("  ·  ") + keyHint("ctrl+k", "more")
-		if keys == "" {
-			more = keyHint("ctrl+k", "more")
-		}
-		if lipgloss.Width(left)+lipgloss.Width(more)+3 <= w {
-			keys = more
-		}
+		pairs = append(pairs, "ctrl+k", "more")
 	}
-	keys += " "
 	if m.flash != "" && time.Since(m.flashAt) < 6*time.Second {
-		left = " " + sAmber.Render(m.flash)
-		if lipgloss.Width(left)+lipgloss.Width(keys)+1 > w {
-			keys = "" // what was just said, whole, before the keys
-		}
+		left = " " + sAmber.Render(m.flash) // what was just said, whole, before the keys
+	}
+	keys := fitKeys(pairs, w-lipgloss.Width(left)-2)
+	if keys != "" {
+		keys += " "
 	}
 	return spread(left, keys, w)
+}
+
+// spare is the order in which keys give way when the line is too narrow
+// for all of them. What is not here, such as q and ⏎, stays longest.
+var spare = []string{"ctrl+k", "ctrl+r", "ctrl+o", "c", "r", "pgdn", "tab", "pgup", "l", "esc", "↑↓", "space"}
+
+// fitKeys is as many of the key and word pairs as fit in room cells,
+// giving way in the order of spare, then from the left.
+func fitKeys(pairs []string, room int) string {
+	for len(pairs) > 0 && lipgloss.Width(keyHint(pairs...)) > room {
+		drop := 0
+	find:
+		for _, k := range spare {
+			for i := 0; i+1 < len(pairs); i += 2 {
+				if pairs[i] == k {
+					drop = i
+					break find
+				}
+			}
+		}
+		pairs = append(pairs[:drop:drop], pairs[drop+2:]...)
+	}
+	return keyHint(pairs...)
 }
 
 func keyHint(pairs ...string) string {
@@ -236,7 +281,8 @@ func keyHint(pairs ...string) string {
 	return strings.Join(out, sLine.Render("  ·  "))
 }
 
-func (m *Model) keys() string {
+// keys are the keys that work here, as key and word pairs.
+func (m *Model) keys() []string {
 	var tab []string
 	if m.several() {
 		tab = []string{"tab", "jobs"}
@@ -247,15 +293,15 @@ func (m *Model) keys() string {
 	if m.scroll > 0 {
 		tab = append([]string{"pgdn", "newer"}, tab...)
 	}
-	hint := func(pairs ...string) string { return keyHint(append(pairs, tab...)...) }
+	hint := func(pairs ...string) []string { return append(pairs, tab...) }
 	if m.palette != nil {
-		return keyHint("↑↓", "move", "⏎", "run", "esc", "close")
+		return []string{"↑↓", "move", "⏎", "run", "esc", "close"}
 	}
 	if v := m.consent; v != nil {
 		if v.doc != "" {
-			return keyHint("↑↓", "scroll", "space", "next page", "esc", "back")
+			return []string{"↑↓", "scroll", "space", "next page", "esc", "back"}
 		}
-		return keyHint("←→", "choose", "⏎", "confirm", "y", "yes", "n", "no")
+		return []string{"←→", "choose", "⏎", "confirm", "y", "yes", "n", "no"}
 	}
 	if j := m.focus.job; j != nil {
 		p := j.brief().prompt

@@ -42,6 +42,10 @@
   checking, a downpour while data moves, a storm when a job fails or a move is
   put back. It keeps still with `KOMOLOS_REDUCE_MOTION=1`.
 - `ctrl+k` (or `?`) lists what can be done from here, with its key.
+- In a narrow window the keys give way one at a time; `q quit` stays.
+- The Lagos check's result names what failed, and the checks left for after
+  a fix are one line. Disk sizes are in GiB throughout, as AWS counts them.
+- A path too long for the line is cut after a slash, not inside a name.
 
 ### Changed
 

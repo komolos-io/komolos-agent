@@ -31,7 +31,7 @@ func runReady(ctx context.Context, args []string) error {
 	out := fs.String("o", "", "report file; .json gives JSON (default: komolos-aws-lagos.md here)")
 	need := awslagos.Account{}
 	fs.IntVar(&need.CPUs, "cpus", 0, "CPUs the move needs in Lagos")
-	fs.IntVar(&need.DiskGB, "disk-gb", 0, "disk the move needs in Lagos, in GB")
+	fs.IntVar(&need.DiskGB, "disk-gb", 0, "disk the move needs in Lagos, in GiB as AWS counts it")
 	fs.StringVar(&need.VPC, "vpc", "", "network in Cape Town to use (default: the best one)")
 	src := awslagos.Source{}
 	fs.StringVar(&src.IP, "source-ip", "", "the source database's private address, when it is in AWS: checks the peering to it")
@@ -168,10 +168,12 @@ func (l *lagosFlow) run() (bool, error) {
 		a := &acc
 		a.Env, a.Profile, a.SignIn = l.env, l.profile, l.signIn
 		a.Login = l.signIn == nil && l.loginHere()
-		r, err := a.Run(l.ctx, &lagosWatch{t: l.t})
+		watch := &lagosWatch{t: l.t}
+		r, err := a.Run(l.ctx, watch)
 		if err != nil {
 			return false, err
 		}
+		watch.done()
 		l.show(r)
 		if l.roles != "" {
 			if p, err := a.WriteRoles(r, l.roles); err != nil {
@@ -308,12 +310,13 @@ func (l *lagosFlow) askNeeds(logins []sessions.Session) bool {
 		l.t.Section("The server in Lagos")
 	}
 	if l.need.DiskGB == 0 && l.src.Size > 0 {
-		gb := max(20, int((2*l.src.Size+999_999_999)/1_000_000_000))
-		l.need.DiskGB = gb
-		l.t.Row(ui.Item, "Disk", fmt.Sprintf("%d GB: twice the %s the database holds now", gb, ui.Bytes(l.src.Size)))
+		// AWS counts disks in GiB, and so does everything said here about one.
+		gib := max(20, int((2*l.src.Size+1<<30-1)>>30))
+		l.need.DiskGB = gib
+		l.t.Row(ui.Item, "Disk", fmt.Sprintf("%d GiB: twice the %.1f GiB the database holds now", gib, float64(l.src.Size)/(1<<30)))
 	}
 	if l.need.DiskGB == 0 {
-		n, ok := l.askNumber("How much disk will it need, in GB?")
+		n, ok := l.askNumber("How much disk will it need, in GiB?")
 		if !ok {
 			return false
 		}
@@ -442,16 +445,22 @@ func (l *lagosFlow) choose(logins []sessions.Session) bool {
 	}
 }
 
-// lagosWatch shows each check as a row, with what to do under it.
+// lagosWatch shows each check as a row, with what to do under it. The
+// checks left for after a fix are one line, said by done.
 type lagosWatch struct {
 	t term
 	// gap leaves a line between what to do about one check and the next.
-	gap bool
+	gap     bool
+	waiting int
 }
 
 func (w *lagosWatch) Start(name string) func() { return watch{w.t}.Start(name, "asking AWS") }
 
 func (w *lagosWatch) Result(c awslagos.Check) {
+	if c.State == "waiting" {
+		w.waiting++
+		return
+	}
 	if w.gap {
 		w.t.Blank()
 	}
@@ -469,6 +478,18 @@ func (w *lagosWatch) Result(c awslagos.Check) {
 	if len(c.Undo) > 0 {
 		w.t.Line("", "How to undo it is in the report.")
 	}
+}
+
+// done says how many checks are left for after the fix, in one line. The
+// report lists them.
+func (w *lagosWatch) done() {
+	if w.waiting == 0 {
+		return
+	}
+	if w.gap {
+		w.t.Blank()
+	}
+	w.t.Row(ui.Item, "Not checked yet", plural(w.waiting, "", "check", "checks")+", once that is done")
 }
 
 func (l *lagosFlow) show(r *awslagos.Report) {

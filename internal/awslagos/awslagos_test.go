@@ -282,3 +282,16 @@ func TestWayOut(t *testing.T) {
 		t.Errorf("used the main table: %q", got)
 	}
 }
+
+// The verdict names what failed, so it says so when the check itself has
+// gone by.
+func TestVerdictNamesWhatFailed(t *testing.T) {
+	r := &Report{Checks: []Check{{Name: "Network", State: "fail"}, {Name: "Peering", State: "fail"}, {Name: "Access", State: "pass"}}}
+	if got := r.Verdict(); got != "Not ready yet. 2 things to do: Network, Peering." {
+		t.Error(got)
+	}
+	r.Checks = []Check{{Name: "Signed in", State: "fail"}, {Name: "Lagos", State: "waiting"}}
+	if got := r.Verdict(); got != "Not ready yet. 1 thing to do: Signed in. Then check again for the rest." {
+		t.Error(got)
+	}
+}
