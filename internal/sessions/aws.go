@@ -127,6 +127,16 @@ func detectAWS(_ context.Context, e Env) ([]Session, []Gap) {
 			case p.conf["web_identity_token_file"] != "":
 				s.Detail = "assumes the role with a web identity token"
 			}
+		case p.conf["login_session"] != "":
+			// Made by aws login: the browser sign-in to the console. Its
+			// short-lived keys are in the CLI's own cache and are not read.
+			s.Kind = "console sign-in"
+			s.Status = Unverified
+			s.Account = arnAccount(p.conf["login_session"])
+			if i := strings.LastIndexAny(p.conf["login_session"], ":/"); i >= 0 {
+				s.Identity = p.conf["login_session"][i+1:]
+			}
+			s.Detail = "lasts up to 12 hours, then aws login again"
 		case p.conf["credential_process"] != "":
 			s.Kind = "credential process"
 			s.Status = Unverified

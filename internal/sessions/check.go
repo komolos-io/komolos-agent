@@ -220,6 +220,8 @@ func SignInCommand(s Session) []string {
 			return nil
 		case s.Kind == "SSO":
 			return []string{"aws", "sso", "login", "--profile", s.Name}
+		case s.Kind == "console sign-in":
+			return []string{"aws", "login", "--profile", s.Name}
 		case s.Kind == "access keys" || s.Kind == "temporary keys":
 			return []string{"aws", "configure", "--profile", s.Name}
 		}

@@ -31,6 +31,7 @@ const pgOut = "version\t16.4\ndatabase\tshop\nsize_bytes\t1500000000\nwal_level\
 type fakes struct {
 	lagosRuns  int
 	lagosReady bool
+	lagosSrc   lagosSource
 	migrated   [][]string
 	collected  [][]string
 	answer     error
@@ -66,8 +67,9 @@ func (f *fakes) st() stages {
 			f.invPaths = append(f.invPaths, p)
 			return f.found
 		},
-		lagos: func(_ context.Context, t term, dir string) (bool, error) {
+		lagos: func(_ context.Context, t term, dir string, src lagosSource) (bool, error) {
 			f.lagosRuns++
+			f.lagosSrc = src
 			t.Text("AWS Lagos looked at for " + dir)
 			return f.lagosReady, nil
 		},
@@ -366,6 +368,19 @@ func TestInitDatabaseChecksAgain(t *testing.T) {
 	}
 }
 
+// A database found on the start screen comes with its address: it is used,
+// not asked for again.
+func TestInitDatabaseFoundIsNotAskedFor(t *testing.T) {
+	f := &fakes{listening: pgListening, dbReply: map[string]string{"psql": pgOut}}
+	out, err := run(t, f, &sessions.Choice{Kind: "database", Address: "postgresql://app@db1:5432/shop"}, "1\n1\npostgresql://app@db2:5432/shop\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "Where is the database?") || !strings.Contains(out, "PostgreSQL 16.4") || !strings.Contains(f.yaml, `database: "postgresql://app@db1:5432/shop"`) {
+		t.Errorf("output:\n%s\nkomolos.yaml:\n%s", out, f.yaml)
+	}
+}
+
 func TestInitDatabaseWholeServerToNamespace(t *testing.T) {
 	f := &fakes{listening: pgListening, dbReply: map[string]string{"psql": pgOut}}
 	out, err := run(t, f, &sessions.Choice{Kind: "database"}, "db1\n2\n2\n2\nshop-db\n")
@@ -576,6 +591,9 @@ func TestInitToAWSLagos(t *testing.T) {
 		}
 		if f.lagosRuns != 1 || strings.Contains(f.yaml, `host: "lagos1"`) != ready || strings.Contains(out, "then start again") == ready {
 			t.Errorf("database, ready %v: runs %d\n%s\n%s", ready, f.lagosRuns, f.yaml, out)
+		}
+		if f.lagosSrc != (lagosSource{Host: "db1", Port: 5432, Size: 1_500_000_000}) {
+			t.Errorf("the check was told %+v of the source", f.lagosSrc)
 		}
 		f = &fakes{lagosReady: ready}
 		out, err = run(t, f, &sessions.Choice{Kind: "server"}, "web1\n1\n3\nlagos1 lagos2\n")

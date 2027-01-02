@@ -18,6 +18,8 @@ type cloud struct {
 	env     map[string]string
 	missing bool
 	asked   []string
+	source  string // the source's region; its answers start with "source "
+	set     func(*Account)
 }
 
 const denied = "An error occurred (UnauthorizedOperation) when calling the DescribeX operation: You are not authorized to perform this operation."
@@ -25,18 +27,23 @@ const regionOff = "\nAn error occurred (AuthFailure) when calling the DescribeAv
 
 func ready() *cloud {
 	return &cloud{errs: map[string]string{}, env: map[string]string{}, answers: map[string]string{
-		"sts get-caller-identity":              `{"Account":"123456789012","Arn":"arn:aws:iam::123456789012:user/ada"}`,
-		"ec2 describe-availability-zones":      `{"AvailabilityZones":[{"ZoneName":"af-south-1-los-1a","OptInStatus":"opted-in","State":"available"}]}`,
-		"ec2 describe-instance-type-offerings": `{"InstanceTypeOfferings":[{"InstanceType":"t3.medium"},{"InstanceType":"m5.xlarge"}]}`,
-		"service-quotas get-service-quota":     `{"Quota":{"Value":32.0}}`,
-		"ec2 describe-instances":               `[["t3.xlarge",2,2,null],["m5.large",1,2,"spot"],["inf2.xlarge",2,2,null]]`,
-		"ec2 describe-subnets":                 `{"Subnets":[{"SubnetId":"subnet-ct","VpcId":"vpc-1","CidrBlock":"10.0.0.0/24"},{"SubnetId":"subnet-los","VpcId":"vpc-1","CidrBlock":"10.0.1.0/24","AvailableIpAddressCount":250}]}`,
-		"ec2 describe-subnets lagos":           `{"Subnets":[{"SubnetId":"subnet-los"}]}`,
-		"ec2 describe-route-tables":            `{"RouteTables":[{"RouteTableId":"rtb-1","VpcId":"vpc-1","Associations":[{"Main":true}],"Routes":[{"DestinationCidrBlock":"0.0.0.0/0","GatewayId":"igw-1","State":"active"}]}]}`,
-		"ec2 describe-vpcs":                    `{"Vpcs":[{"VpcId":"vpc-1","CidrBlock":"10.0.0.0/16"}]}`,
-		"ec2 describe-internet-gateways":       `{"InternetGateways":[]}`,
-		"ec2 describe-regions":                 `{"Regions":[{"OptInStatus":"not-opted-in"}]}`,
-		"account get-region-opt-status":        `{"RegionOptStatus":"DISABLED"}`,
+		"sts get-caller-identity":                                             `{"Account":"123456789012","Arn":"arn:aws:iam::123456789012:user/ada"}`,
+		"ec2 describe-availability-zones":                                     `{"AvailabilityZones":[{"ZoneName":"af-south-1-los-1a","OptInStatus":"opted-in","State":"available"}]}`,
+		"ec2 describe-instance-type-offerings":                                `{"InstanceTypeOfferings":[{"InstanceType":"t3.medium"},{"InstanceType":"m5.xlarge"}]}`,
+		"service-quotas get-service-quota":                                    `{"Quota":{"Value":32.0}}`,
+		"service-quotas list-service-quotas":                                  `{"Quotas":[{"QuotaCode":"L-GP2","QuotaName":"Storage for General Purpose SSD (gp2) volumes, in TiB","Value":50}]}`,
+		"service-quotas list-requested-service-quota-change-history-by-quota": `[]`,
+		"ec2 describe-volumes":                                                `2048`,
+		"ec2 describe-addresses":                                              `1`,
+		"iam simulate-principal-policy":                                       allowed(prepareRights...),
+		"ec2 describe-instances":                                              `[["t3.xlarge",2,2,null],["m5.large",1,2,"spot"],["inf2.xlarge",2,2,null]]`,
+		"ec2 describe-subnets":                                                `{"Subnets":[{"SubnetId":"subnet-ct","VpcId":"vpc-1","CidrBlock":"10.0.0.0/24"},{"SubnetId":"subnet-los","VpcId":"vpc-1","CidrBlock":"10.0.1.0/24","AvailableIpAddressCount":250}]}`,
+		"ec2 describe-subnets lagos":                                          `{"Subnets":[{"SubnetId":"subnet-los"}]}`,
+		"ec2 describe-route-tables":                                           `{"RouteTables":[{"RouteTableId":"rtb-1","VpcId":"vpc-1","Associations":[{"Main":true}],"Routes":[{"DestinationCidrBlock":"0.0.0.0/0","GatewayId":"igw-1","State":"active"}]}]}`,
+		"ec2 describe-vpcs":                                                   `{"Vpcs":[{"VpcId":"vpc-1","CidrBlock":"10.0.0.0/16"}]}`,
+		"ec2 describe-internet-gateways":                                      `{"InternetGateways":[]}`,
+		"ec2 describe-regions":                                                `{"Regions":[{"OptInStatus":"not-opted-in"}]}`,
+		"account get-region-opt-status":                                       `{"RegionOptStatus":"DISABLED"}`,
 	}}
 }
 
@@ -57,6 +64,16 @@ func (c *cloud) run(t *testing.T, profile string) (*Report, map[string]Check) {
 			if k == "ec2 describe-subnets" && strings.Contains(line, "Name=availability-zone,Values=af-south-1-los-1a") {
 				k += " lagos"
 			}
+			if c.source != "" && strings.Contains(line, "--region "+c.source) {
+				k = "source " + k
+			}
+			if k == "service-quotas get-service-quota" {
+				for _, code := range []string{addressCode, peeringCode} {
+					if _, ok := c.answers[code]; ok && strings.Contains(line, code) {
+						k = code
+					}
+				}
+			}
 			if e, ok := c.errs[k]; ok {
 				return nil, errors.New(e)
 			}
@@ -67,6 +84,9 @@ func (c *cloud) run(t *testing.T, profile string) (*Report, map[string]Check) {
 			return []byte(v), nil
 		},
 	}}
+	if c.set != nil {
+		c.set(a)
+	}
 	r, err := a.Run(context.Background(), quiet{})
 	if err != nil {
 		t.Fatal(err)
@@ -86,7 +106,7 @@ func (quiet) Result(Check)        {}
 func TestReadyAccount(t *testing.T) {
 	c := ready()
 	r, by := c.run(t, "")
-	if !r.Ready() || r.Verdict() != "Ready for servers in Lagos." || len(r.Checks) != 6 {
+	if !r.Ready() || r.Verdict() != "Ready for servers in Lagos." || len(r.Checks) != 8 {
 		t.Fatalf("%s\n%+v", r.Verdict(), r.Checks)
 	}
 	// Spot servers and families with limits of their own don't count.
@@ -99,7 +119,7 @@ func TestReadyAccount(t *testing.T) {
 	// Every command must be one that only reads.
 	for _, line := range c.asked {
 		verb := strings.Fields(line)[1]
-		if !strings.HasPrefix(verb, "describe-") && !strings.HasPrefix(verb, "get-") {
+		if !strings.HasPrefix(verb, "describe-") && !strings.HasPrefix(verb, "get-") && !strings.HasPrefix(verb, "list-") && verb != "simulate-principal-policy" {
 			t.Errorf("not a reading command: aws %s", line)
 		}
 	}
@@ -113,7 +133,7 @@ func TestGuardRefusesToChange(t *testing.T) {
 		t.Fatal("a changing command ran")
 		return nil, nil
 	}}, report: &Report{}}
-	for _, args := range [][]string{{"ec2", "create-subnet"}, {"ec2", "modify-availability-zone-group"}, {"account", "enable-region"}, {"ec2", "run-instances"}, {"ec2"}} {
+	for _, args := range [][]string{{"ec2", "create-subnet"}, {"ec2", "modify-availability-zone-group"}, {"account", "enable-region"}, {"ec2", "run-instances"}, {"ec2"}, {"iam", "create-role"}, {"ec2", "simulate-principal-policy"}} {
 		if a.call(context.Background(), nil, Region, args...) == nil {
 			t.Errorf("%v was allowed", args)
 		}
@@ -130,39 +150,39 @@ func TestWhatToDo(t *testing.T) {
 		want    string // in the value or what to do
 		waiting int
 	}{
-		{"no aws", func(c *cloud) { c.missing = true }, "", "AWS tool", "fail", "getting-started-install", 5},
+		{"no aws", func(c *cloud) { c.missing = true }, "", "AWS tool", "fail", "getting-started-install", 7},
 		{"signed out", func(c *cloud) {
 			c.errs["sts get-caller-identity"] = "Unable to locate credentials. You can configure credentials by running \"aws configure\"."
-		}, "", "Signed in", "fail", "aws configure", 4},
+		}, "", "Signed in", "fail", "aws configure", 6},
 		{"signed out, newer aws", func(c *cloud) {
 			c.errs["sts get-caller-identity"] = "aws: [ERROR]: Your session has expired. Please reauthenticate using 'aws login'."
-		}, "work", "Signed in", "fail", "aws login --profile work", 4},
+		}, "work", "Signed in", "fail", "aws login --profile work", 6},
 		{"offline", func(c *cloud) {
 			c.errs["sts get-caller-identity"] = `Could not connect to the endpoint URL: "https://sts.us-east-1.amazonaws.com/"`
-		}, "", "Signed in", "fail", "could not be reached", 4},
+		}, "", "Signed in", "fail", "could not be reached", 6},
 		{"wrong clock", func(c *cloud) {
 			c.errs["sts get-caller-identity"] = "An error occurred (SignatureDoesNotMatch) when calling the GetCallerIdentity operation: Signature expired: 20261227T1 is now earlier than 20261227T2"
-		}, "", "Signed in", "fail", "clock", 4},
+		}, "", "Signed in", "fail", "clock", 6},
 		{"owner", func(c *cloud) {
 			c.answers["sts get-caller-identity"] = `{"Account":"1","Arn":"arn:aws:iam::1:root"}`
 		}, "", "Signed in", "warn", "owner (root)", 0},
 		{"Cape Town off", func(c *cloud) { c.errs["ec2 describe-availability-zones"] = regionOff }, "", "Cape Town", "fail",
-			"aws --region us-east-1 account enable-region --region-name af-south-1", 3},
+			"aws --region us-east-1 account enable-region --region-name af-south-1", 5},
 		{"Cape Town coming on", func(c *cloud) {
 			c.errs["ec2 describe-availability-zones"] = regionOff
 			c.answers["account get-region-opt-status"] = `{"RegionOptStatus":"ENABLING"}`
-		}, "", "Cape Town", "fail", "is being turned on", 3},
+		}, "", "Cape Town", "fail", "is being turned on", 5},
 		{"Cape Town on, login refused", func(c *cloud) {
 			c.errs["ec2 describe-availability-zones"] = regionOff
 			c.answers["ec2 describe-regions"] = `{"Regions":[{"OptInStatus":"opted-in"}]}`
-		}, "", "Cape Town", "fail", "does not accept this login", 3},
+		}, "", "Cape Town", "fail", "does not accept this login", 5},
 		{"Lagos off", func(c *cloud) {
 			c.answers["ec2 describe-availability-zones"] = `{"AvailabilityZones":[{"ZoneName":"af-south-1-los-1a","OptInStatus":"not-opted-in","State":"available"}]}`
-		}, "shop prod", "Lagos", "fail", `aws --profile "shop prod" --region af-south-1 ec2 modify-availability-zone-group`, 3},
+		}, "shop prod", "Lagos", "fail", `aws --profile "shop prod" --region af-south-1 ec2 modify-availability-zone-group`, 5},
 		{"account not finished", func(c *cloud) {
 			c.errs["ec2 describe-availability-zones"] = "An error occurred (OptInRequired) when calling the DescribeAvailabilityZones operation: You are not subscribed to this service."
-		}, "", "Lagos", "fail", "has not finished setting this account up", 3},
-		{"may not look", func(c *cloud) { c.errs["ec2 describe-availability-zones"] = denied }, "", "Lagos", "fail", "ec2:DescribeAvailabilityZones", 3},
+		}, "", "Lagos", "fail", "has not finished setting this account up", 5},
+		{"may not look", func(c *cloud) { c.errs["ec2 describe-availability-zones"] = denied }, "", "Lagos", "fail", "ec2:DescribeAvailabilityZones", 5},
 		{"nothing sold", func(c *cloud) { c.answers["ec2 describe-instance-type-offerings"] = `{"InstanceTypeOfferings":[]}` }, "", "Server sizes", "fail", "no server sizes", 0},
 		{"new account's limit", func(c *cloud) { c.answers["service-quotas get-service-quota"] = `{"Quota":{"Value":5.0}}` }, "", "Server limit", "fail", "--desired-value 32", 0},
 		{"tight limit", func(c *cloud) { c.answers["service-quotas get-service-quota"] = `{"Quota":{"Value":8.0}}` }, "", "Server limit", "warn", "small servers only", 0},
@@ -241,7 +261,7 @@ func TestWayOut(t *testing.T) {
 			SubnetId string //nolint:revive
 		}{SubnetId: "s"})
 		t.Routes = append(t.Routes, struct {
-			DestinationCidrBlock, GatewayId, NatGatewayId, TransitGatewayId, NetworkInterfaceId, State string //nolint:revive
+			DestinationCidrBlock, GatewayId, NatGatewayId, TransitGatewayId, NetworkInterfaceId, VpcPeeringConnectionId, State string //nolint:revive
 		}{DestinationCidrBlock: dest, GatewayId: gw, NatGatewayId: nat, TransitGatewayId: tgw})
 		return t
 	}
@@ -260,5 +280,18 @@ func TestWayOut(t *testing.T) {
 	main.Associations[0].Main, main.Associations[0].SubnetId = true, ""
 	if got := wayOut([]routeTable{main, route("10.0.0.0/16", "local", "", "")}, "v", "s"); got != "" {
 		t.Errorf("used the main table: %q", got)
+	}
+}
+
+// The verdict names what failed, so it says so when the check itself has
+// gone by.
+func TestVerdictNamesWhatFailed(t *testing.T) {
+	r := &Report{Checks: []Check{{Name: "Network", State: "fail"}, {Name: "Peering", State: "fail"}, {Name: "Access", State: "pass"}}}
+	if got := r.Verdict(); got != "Not ready yet. 2 things to do: Network, Peering." {
+		t.Error(got)
+	}
+	r.Checks = []Check{{Name: "Signed in", State: "fail"}, {Name: "Lagos", State: "waiting"}}
+	if got := r.Verdict(); got != "Not ready yet. 1 thing to do: Signed in. Then check again for the rest." {
+		t.Error(got)
 	}
 }

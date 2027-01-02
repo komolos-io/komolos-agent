@@ -1,0 +1,664 @@
+{
+ "apiVersion": "v1",
+ "kind": "List",
+ "items": [
+  {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "ledger-1",
+    "namespace": "payments",
+    "creationTimestamp": "2026-09-14T08:00:00Z",
+    "labels": {
+     "cnpg.io/cluster": "ledger",
+     "role": "primary",
+     "cnpg.io/instanceRole": "primary"
+    },
+    "ownerReferences": [
+     {
+      "kind": "Cluster",
+      "name": "ledger"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "ip-10-0-1-12.eu-west-1.compute.internal",
+    "containers": [
+     {
+      "name": "postgres",
+      "image": "ghcr.io/cloudnative-pg/postgresql:16.4",
+      "ports": [
+       {
+        "containerPort": 5432,
+        "name": "db"
+       }
+      ],
+      "resources": {
+       "requests": {
+        "cpu": "500m",
+        "memory": "1Gi"
+       },
+       "limits": {
+        "cpu": "2",
+        "memory": "4Gi"
+       }
+      }
+     }
+    ],
+    "volumes": [
+     {
+      "name": "data",
+      "persistentVolumeClaim": {
+       "claimName": "ledger-1"
+      }
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running",
+    "containerStatuses": [
+     {
+      "name": "postgres",
+      "ready": true,
+      "restartCount": 0,
+      "state": {
+       "running": {}
+      }
+     }
+    ]
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "PersistentVolumeClaim",
+   "metadata": {
+    "name": "ledger-1",
+    "namespace": "payments",
+    "creationTimestamp": "2026-09-14T08:00:00Z"
+   },
+   "spec": {
+    "storageClassName": "gp3",
+    "resources": {
+     "requests": {
+      "storage": "100Gi"
+     }
+    }
+   },
+   "status": {
+    "phase": "Bound",
+    "capacity": {
+     "storage": "100Gi"
+    }
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "ledger-2",
+    "namespace": "payments",
+    "creationTimestamp": "2026-09-14T08:00:00Z",
+    "labels": {
+     "cnpg.io/cluster": "ledger",
+     "role": "replica",
+     "cnpg.io/instanceRole": "replica"
+    },
+    "ownerReferences": [
+     {
+      "kind": "Cluster",
+      "name": "ledger"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "ip-10-0-2-40.eu-west-1.compute.internal",
+    "containers": [
+     {
+      "name": "postgres",
+      "image": "ghcr.io/cloudnative-pg/postgresql:16.4",
+      "ports": [
+       {
+        "containerPort": 5432,
+        "name": "db"
+       }
+      ],
+      "resources": {
+       "requests": {
+        "cpu": "500m",
+        "memory": "1Gi"
+       },
+       "limits": {
+        "cpu": "2",
+        "memory": "4Gi"
+       }
+      }
+     }
+    ],
+    "volumes": [
+     {
+      "name": "data",
+      "persistentVolumeClaim": {
+       "claimName": "ledger-2"
+      }
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running",
+    "containerStatuses": [
+     {
+      "name": "postgres",
+      "ready": true,
+      "restartCount": 1,
+      "state": {
+       "running": {}
+      }
+     }
+    ]
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "PersistentVolumeClaim",
+   "metadata": {
+    "name": "ledger-2",
+    "namespace": "payments",
+    "creationTimestamp": "2026-09-14T08:00:00Z"
+   },
+   "spec": {
+    "storageClassName": "gp3",
+    "resources": {
+     "requests": {
+      "storage": "100Gi"
+     }
+    }
+   },
+   "status": {
+    "phase": "Bound",
+    "capacity": {
+     "storage": "100Gi"
+    }
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "ledger-3",
+    "namespace": "payments",
+    "creationTimestamp": "2026-09-14T08:00:00Z",
+    "labels": {
+     "cnpg.io/cluster": "ledger",
+     "role": "replica",
+     "cnpg.io/instanceRole": "replica"
+    },
+    "ownerReferences": [
+     {
+      "kind": "Cluster",
+      "name": "ledger"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "ip-10-0-3-7.eu-west-1.compute.internal",
+    "containers": [
+     {
+      "name": "postgres",
+      "image": "ghcr.io/cloudnative-pg/postgresql:16.4",
+      "ports": [
+       {
+        "containerPort": 5432,
+        "name": "db"
+       }
+      ],
+      "resources": {
+       "requests": {
+        "cpu": "500m",
+        "memory": "1Gi"
+       },
+       "limits": {
+        "cpu": "2",
+        "memory": "4Gi"
+       }
+      }
+     }
+    ],
+    "volumes": [
+     {
+      "name": "data",
+      "persistentVolumeClaim": {
+       "claimName": "ledger-3"
+      }
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running",
+    "containerStatuses": [
+     {
+      "name": "postgres",
+      "ready": true,
+      "restartCount": 0,
+      "state": {
+       "running": {}
+      }
+     }
+    ]
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "PersistentVolumeClaim",
+   "metadata": {
+    "name": "ledger-3",
+    "namespace": "payments",
+    "creationTimestamp": "2026-09-14T08:00:00Z"
+   },
+   "spec": {
+    "storageClassName": "gp3",
+    "resources": {
+     "requests": {
+      "storage": "100Gi"
+     }
+    }
+   },
+   "status": {
+    "phase": "Bound",
+    "capacity": {
+     "storage": "100Gi"
+    }
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "Service",
+   "metadata": {
+    "name": "ledger-rw",
+    "namespace": "payments",
+    "creationTimestamp": "2026-09-14T08:00:00Z"
+   },
+   "spec": {
+    "type": "ClusterIP",
+    "selector": {
+     "cnpg.io/cluster": "ledger",
+     "role": "primary"
+    },
+    "ports": [
+     {
+      "name": "db",
+      "port": 5432,
+      "targetPort": 5432
+     }
+    ]
+   },
+   "status": {
+    "loadBalancer": {}
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "Service",
+   "metadata": {
+    "name": "ledger-ro",
+    "namespace": "payments",
+    "creationTimestamp": "2026-09-14T08:00:00Z"
+   },
+   "spec": {
+    "type": "ClusterIP",
+    "selector": {
+     "cnpg.io/cluster": "ledger",
+     "role": "replica"
+    },
+    "ports": [
+     {
+      "name": "db",
+      "port": 5432,
+      "targetPort": 5432
+     }
+    ]
+   },
+   "status": {
+    "loadBalancer": {}
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "Service",
+   "metadata": {
+    "name": "ledger-r",
+    "namespace": "payments",
+    "creationTimestamp": "2026-09-14T08:00:00Z"
+   },
+   "spec": {
+    "type": "ClusterIP",
+    "selector": {
+     "cnpg.io/cluster": "ledger"
+    },
+    "ports": [
+     {
+      "name": "db",
+      "port": 5432,
+      "targetPort": 5432
+     }
+    ]
+   },
+   "status": {
+    "loadBalancer": {}
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "orders-db-0",
+    "namespace": "shop",
+    "creationTimestamp": "2026-09-14T08:00:00Z",
+    "labels": {
+     "app": "orders-db",
+     "statefulset.kubernetes.io/pod-name": "orders-db-0"
+    },
+    "ownerReferences": [
+     {
+      "kind": "StatefulSet",
+      "name": "orders-db"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "ip-10-0-2-40.eu-west-1.compute.internal",
+    "containers": [
+     {
+      "name": "postgres",
+      "image": "postgres:15.6-bookworm",
+      "ports": [
+       {
+        "containerPort": 5432,
+        "name": "db"
+       }
+      ],
+      "env": [
+       {
+        "name": "POSTGRES_USER",
+        "value": "shop"
+       },
+       {
+        "name": "POSTGRES_DB",
+        "value": "orders"
+       },
+       {
+        "name": "POSTGRES_PASSWORD",
+        "valueFrom": {
+         "secretKeyRef": {
+          "name": "orders-db-secret",
+          "key": "password"
+         }
+        }
+       }
+      ],
+      "resources": {
+       "requests": {
+        "cpu": "250m",
+        "memory": "512Mi"
+       }
+      }
+     },
+     {
+      "name": "exporter",
+      "image": "quay.io/prometheuscommunity/postgres-exporter:v0.15.0"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "data",
+      "persistentVolumeClaim": {
+       "claimName": "data-orders-db-0"
+      }
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running",
+    "containerStatuses": [
+     {
+      "name": "postgres",
+      "ready": true,
+      "restartCount": 0,
+      "state": {
+       "running": {}
+      }
+     }
+    ]
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "PersistentVolumeClaim",
+   "metadata": {
+    "name": "data-orders-db-0",
+    "namespace": "shop",
+    "creationTimestamp": "2026-09-14T08:00:00Z"
+   },
+   "spec": {
+    "storageClassName": "standard-rwo",
+    "resources": {
+     "requests": {
+      "storage": "50Gi"
+     }
+    }
+   },
+   "status": {
+    "phase": "Bound",
+    "capacity": {
+     "storage": "50Gi"
+    }
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "Service",
+   "metadata": {
+    "name": "orders-db-headless",
+    "namespace": "shop",
+    "creationTimestamp": "2026-09-14T08:00:00Z"
+   },
+   "spec": {
+    "type": "ClusterIP",
+    "selector": {
+     "app": "orders-db"
+    },
+    "ports": [
+     {
+      "name": "db",
+      "port": 5432,
+      "targetPort": 5432
+     }
+    ]
+   },
+   "status": {
+    "loadBalancer": {}
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "Service",
+   "metadata": {
+    "name": "orders-db",
+    "namespace": "shop",
+    "creationTimestamp": "2026-09-14T08:00:00Z"
+   },
+   "spec": {
+    "type": "ClusterIP",
+    "selector": {
+     "app": "orders-db"
+    },
+    "ports": [
+     {
+      "name": "db",
+      "port": 5432,
+      "targetPort": 5432
+     }
+    ]
+   },
+   "status": {
+    "loadBalancer": {}
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "orders-db",
+    "namespace": "shop",
+    "creationTimestamp": "2026-10-01T09:30:00Z"
+   },
+   "spec": {
+    "replicas": 1
+   },
+   "status": {
+    "replicas": 1,
+    "readyReplicas": 1
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "cms-mysql-7d9f8-abcde",
+    "namespace": "cms",
+    "creationTimestamp": "2026-09-14T08:00:00Z",
+    "labels": {
+     "app": "cms-mysql",
+     "pod-template-hash": "7d9f8"
+    },
+    "ownerReferences": [
+     {
+      "kind": "ReplicaSet",
+      "name": "cms-mysql-7d9f8"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "ip-10-0-3-7.eu-west-1.compute.internal",
+    "containers": [
+     {
+      "name": "mysql",
+      "image": "mysql:8.0.36",
+      "ports": [
+       {
+        "containerPort": 3306,
+        "name": "db"
+       }
+      ],
+      "env": [
+       {
+        "name": "MYSQL_ROOT_PASSWORD",
+        "value": "plaintext-root-pw"
+       },
+       {
+        "name": "MYSQL_DATABASE",
+        "value": "cms"
+       }
+      ]
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running",
+    "containerStatuses": [
+     {
+      "name": "mysql",
+      "ready": true,
+      "restartCount": 3,
+      "state": {
+       "running": {}
+      }
+     }
+    ]
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "Service",
+   "metadata": {
+    "name": "cms-mysql",
+    "namespace": "cms",
+    "creationTimestamp": "2026-09-14T08:00:00Z"
+   },
+   "spec": {
+    "type": "LoadBalancer",
+    "selector": {
+     "app": "cms-mysql"
+    },
+    "ports": [
+     {
+      "name": "db",
+      "port": 3306,
+      "targetPort": 3306
+     }
+    ]
+   },
+   "status": {
+    "loadBalancer": {
+     "ingress": [
+      {
+       "hostname": "a1b2c3.elb.eu-west-1.amazonaws.com"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "cms-mysql",
+    "namespace": "cms",
+    "creationTimestamp": "2026-09-14T08:00:00Z"
+   },
+   "status": {
+    "replicas": 1,
+    "readyReplicas": 1
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "web-5f",
+    "namespace": "shop",
+    "creationTimestamp": "2026-09-14T08:00:00Z",
+    "labels": {
+     "app": "web"
+    }
+   },
+   "spec": {
+    "nodeName": "ip-10-0-1-12.eu-west-1.compute.internal",
+    "containers": [
+     {
+      "name": "nginx",
+      "image": "nginx:1.27",
+      "ports": [
+       {
+        "containerPort": 80,
+        "name": "db"
+       }
+      ]
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running",
+    "containerStatuses": [
+     {
+      "name": "nginx",
+      "ready": true,
+      "restartCount": 0,
+      "state": {
+       "running": {}
+      }
+     }
+    ]
+   }
+  }
+ ]
+}

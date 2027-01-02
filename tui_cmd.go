@@ -12,6 +12,7 @@ import (
 
 	xterm "github.com/charmbracelet/x/term"
 
+	"github.com/komolos-io/komolos-agent/internal/estate"
 	"github.com/komolos-io/komolos-agent/internal/sessions"
 	"github.com/komolos-io/komolos-agent/internal/tui"
 	"github.com/komolos-io/komolos-agent/internal/ui"
@@ -49,7 +50,9 @@ func runTUI(ctx context.Context, c tuiConfig) error {
 	if err != nil {
 		return err
 	}
+	est := estate.SystemEnv(c.env)
 	return tui.Run(ctx, tui.Options{
+		Estate:      &est,
 		Version:     version,
 		Dir:         c.dir,
 		Consent:     consentScreen(),

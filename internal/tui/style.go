@@ -138,14 +138,8 @@ func (m *Model) pulse() string {
 	return lipgloss.NewStyle().Bold(true).Foreground(blend(cLine, cAccent, 0.25+0.75*t)).Render("◆")
 }
 
-var spinner = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
-
-func (m *Model) spin() string {
-	if m.still {
-		return sAccent.Render("•")
-	}
-	return sAccent.Render(spinner[phase(m.frame, len(spinner))])
-}
+// spin is a step under way: a drop of the mark, falling.
+func (m *Model) spin() string { return m.rain1() }
 
 // wordmark is the logo, lighter to the right, with one pass of light when the
 // screen opens.

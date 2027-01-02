@@ -19,6 +19,9 @@ type Choice struct {
 	// or "database" (a database the engineer points at).
 	Kind    string
 	Session Session
+	// Address is the database's address, when it was found for the
+	// engineer (from the estate) rather than typed.
+	Address string
 	// Report is what the screen showed when the choice was made, so the
 	// next stage can offer the other sessions (a destination cluster).
 	Report *Report

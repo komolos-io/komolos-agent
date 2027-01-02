@@ -4,6 +4,25 @@
 
 ### Added
 
+- The start screen is the estate: every database your logins on this machine
+  reach, read as soon as it opens, with nothing asked. Each one says where it
+  was found (Kubernetes context › namespace › workload, AWS profile › region ›
+  instance, or this machine) and how: the commands run and what they showed.
+  It reads every Kubernetes context, every AWS account once across its
+  regions (Aurora members under their cluster), Docker and the usual database
+  ports here, and lists the servers in `~/.ssh/config` to read on a key. CPU,
+  memory and storage come from `kubectl top` and CloudWatch, drawn as graphs.
+  A place that needs a sign-in, or was refused, says so and what to run.
+- **Connect** opens one form with everything a connection needs: the way in
+  (`kubectl port-forward` or direct), host, port, database, user, the
+  password (typed, read from the Kubernetes secret or Secrets Manager entry
+  the database already uses, or `~/.pgpass`) and TLS. The session is
+  read-only, and the **Live** tab shows the database's own numbers every two
+  seconds: transactions, rows, connections, cache hits, the largest tables,
+  replication, and what a move would need changed. A typed password is never
+  drawn and is not kept.
+- `--scan` prints the same as lines, and `--scan --json` for scripts.
+  **Start a move by hand** (ctrl+k) still opens the old start screen.
 - A PostgreSQL move between servers now checks its own work. The structure of
   the source is read before the copy, while it copies and at the cutover
   question, and compared with the destination's: tables, columns,
@@ -23,6 +42,29 @@
 - Changing the source's tables while it copies stops the copy and says which.
 - Saved (materialized) views are filled on the destination.
 - [What works today](docs/support.md): what was tried, on what.
+- `--ready aws-lagos` also checks the disk and address limits, and whether this
+  login may run the commands. `--cpus` and `--disk-gb` compare the limits with
+  the move, and a request AWS has not answered yet is not asked for twice.
+- `--source-ip` and `--source-region` check the VPC peering to a source in AWS:
+  overlapping addresses, acceptance, routes each way, security group and
+  network ACLs. Each command comes with its undo in the report.
+- `--roles DIR` writes an IAM policy for each job. Komolos makes no roles itself.
+- **Sign in to AWS** is the first choice when the Lagos check finds no working
+  login. It runs AWS's own sign-in (`aws login`, `aws sso login` or
+  `aws configure`) in the terminal, then checks again. Komolos does not see
+  what is typed.
+- Picking AWS Lagos in `init` asks whether a source at a private address is in
+  AWS too, works out the disk from the database's size, and asks for the CPUs,
+  once. **Write the commands and roles** saves them for the account's admin.
+- Profiles made by `aws login` are listed as logins.
+- The Komolos cloud shows what the work is doing: rain while reading and
+  checking, a downpour while data moves, a storm when a job fails or a move is
+  put back. It keeps still with `KOMOLOS_REDUCE_MOTION=1`.
+- `ctrl+k` (or `?`) lists what can be done from here, with its key.
+- In a narrow window the keys give way one at a time; `q quit` stays.
+- The Lagos check's result names what failed, and the checks left for after
+  a fix are one line. Disk sizes are in GiB throughout, as AWS counts them.
+- A path too long for the line is cut after a slash, not inside a name.
 
 ### Changed
 
@@ -32,6 +74,10 @@
   when there is more than one.
 - Options that only write a plan say so.
 - The README is one page. The details are in `docs/`.
+- The installers mark each step with a shape on a tinted cell: ● done,
+  ○ not checked, ■ failed. The shapes read without colour, the tint is left
+  out where the terminal says its background is light, and a terminal that is
+  not UTF-8 gets `+`, `-` and `x`.
 
 - The full-screen interface has a new look: more contrast, one accent colour,
   named stages, less clutter, and colours for light terminals too. What is

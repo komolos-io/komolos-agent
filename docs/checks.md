@@ -115,12 +115,73 @@ already on this machine, and looks at:
   AWS support can turn Lagos off again;
 - which server sizes the account can start there, and how many CPUs it may run;
 - whether it has a network in Lagos, and whether that network reaches the
-  internet or a private gateway.
+  internet or a private gateway;
+- how much disk and how many fixed public addresses its limits leave;
+- whether this login may run the commands itself, by IAM's own forecast.
 
 For whatever is missing it gives the command to run, with the account's own
-IDs filled in. It changes nothing itself: only `describe-` and `get-` commands
-are run, and `komolos-aws-lagos.md` (or JSON with `-o FILE.json`) lists each
-one. It does not prove that the login may start servers.
+IDs filled in. It changes nothing itself: only commands that read are run, and
+`komolos-aws-lagos.md` (or JSON with `-o FILE.json`) lists each one. It does
+not prove that the login may start servers.
+
+### Signing in
+
+When the check finds no working login, the first choice is **Sign in to AWS**.
+It runs AWS's own sign-in in this terminal: `aws login` (aws 2.32 on), the
+login's own `aws sso login`, or `aws configure` on an older aws. Komolos does
+not see what you type, and checks again when it ends. A sign-in that does not
+finish brings the same choices back.
+
+### Inside init
+
+Pick **AWS Lagos** as the destination in `komolos-agent init` and the same
+check runs there, asking first, once, what it needs:
+
+- when the source has a private address: whether it is in AWS too, and which
+  region. Yes checks the peering to it;
+- the disk: twice the size the source database holds now, at least 20 GiB. When
+  the size is not known, it asks;
+- how many CPUs. Enter skips it.
+
+**Check again** asks none of it again. **Write the commands and roles** saves
+the policies and `roles.md` in `komolos-aws-roles` beside `komolos.yaml`, for
+the account's admin. Nothing is sent to AWS.
+
+### What the move needs
+
+`--cpus 16 --disk-gb 500` compares the account's limits with the move. The disk
+is in GiB, as AWS counts it. When one
+is too low the command asks AWS for the right number, unless a request for it
+is already waiting.
+
+### A source that is in AWS too
+
+```sh
+komolos-agent --ready aws-lagos --source-ip 10.9.1.20 --source-region eu-west-1 --source-profile old
+```
+
+Give the database's private address. Komolos finds its network and checks the
+VPC peering to Lagos, one step at a time: that the two networks don't use the
+same addresses, that the peering exists and was accepted, the route each way,
+the source's security group and both network ACLs. Each command names the side
+it is for, and the report has the one that undoes it.
+
+It reads what AWS has written down and connects to nothing. Test the path itself
+from the destination before a move, with `--connect postgres`. It does not see
+past a transit gateway or a VPN, and says so.
+
+### A role for each job
+
+`--roles DIR` writes IAM policies and the commands that make the roles:
+
+| Role | May |
+| --- | --- |
+| `komolos-look` | read what this check reads |
+| `komolos-prepare` | make the network and the server, in Cape Town and Lagos only |
+| `komolos-undo` | delete what was made. Make it only when you need it |
+| `komolos-source-look`, `-open`, `-undo` | the same on the source's side, for its network only |
+
+An admin makes them. Turning Cape Town or Lagos on is in none of them.
 
 RDS, S3 and NAT gateways are not in Lagos, disks there are gp2, and disk
 snapshots are kept in Cape Town.

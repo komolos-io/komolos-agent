@@ -1,0 +1,101 @@
+{
+ "DBInstances": [
+  {
+   "DBInstanceIdentifier": "billing",
+   "DBInstanceClass": "db.r6g.large",
+   "Engine": "postgres",
+   "EngineVersion": "16.3",
+   "DBInstanceStatus": "available",
+   "Endpoint": {
+    "Address": "billing.c1x2y3z4.eu-west-1.rds.amazonaws.com",
+    "Port": 5432
+   },
+   "AllocatedStorage": 400,
+   "MaxAllocatedStorage": 1000,
+   "StorageType": "gp3",
+   "Iops": 12000,
+   "MultiAZ": true,
+   "AvailabilityZone": "eu-west-1a",
+   "PubliclyAccessible": false,
+   "MasterUsername": "billing_admin",
+   "DBName": "billing",
+   "MasterUserSecret": {
+    "SecretArn": "arn:aws:secretsmanager:eu-west-1:111122223333:secret:rds!db-0000-aaaa"
+   },
+   "StorageEncrypted": true,
+   "InstanceCreateTime": "2025-03-02T10:00:00Z",
+   "BackupRetentionPeriod": 7,
+   "ReadReplicaDBInstanceIdentifiers": [
+    "billing-replica"
+   ],
+   "DBSubnetGroup": {
+    "VpcId": "vpc-0a1b2c3d"
+   }
+  },
+  {
+   "DBInstanceIdentifier": "billing-replica",
+   "DBInstanceClass": "db.r6g.large",
+   "Engine": "postgres",
+   "EngineVersion": "16.3",
+   "DBInstanceStatus": "available",
+   "Endpoint": {
+    "Address": "billing-replica.c1x2y3z4.eu-west-1.rds.amazonaws.com",
+    "Port": 5432
+   },
+   "AllocatedStorage": 400,
+   "StorageType": "gp3",
+   "MultiAZ": false,
+   "AvailabilityZone": "eu-west-1b",
+   "PubliclyAccessible": false,
+   "MasterUsername": "billing_admin",
+   "StorageEncrypted": true,
+   "InstanceCreateTime": "2025-06-02T10:00:00Z",
+   "BackupRetentionPeriod": 0,
+   "ReadReplicaSourceDBInstanceIdentifier": "billing",
+   "DBSubnetGroup": {
+    "VpcId": "vpc-0a1b2c3d"
+   }
+  },
+  {
+   "DBInstanceIdentifier": "analytics-1",
+   "DBInstanceClass": "db.r6g.xlarge",
+   "Engine": "aurora-postgresql",
+   "EngineVersion": "15.5",
+   "DBInstanceStatus": "available",
+   "AvailabilityZone": "eu-west-1a",
+   "DBClusterIdentifier": "analytics",
+   "PubliclyAccessible": false,
+   "DBSubnetGroup": {
+    "VpcId": "vpc-0a1b2c3d"
+   }
+  },
+  {
+   "DBInstanceIdentifier": "analytics-2",
+   "DBInstanceClass": "db.r6g.xlarge",
+   "Engine": "aurora-postgresql",
+   "EngineVersion": "15.5",
+   "DBInstanceStatus": "available",
+   "AvailabilityZone": "eu-west-1b",
+   "DBClusterIdentifier": "analytics",
+   "PubliclyAccessible": false
+  },
+  {
+   "DBInstanceIdentifier": "reports",
+   "DBInstanceClass": "db.t4g.medium",
+   "Engine": "mysql",
+   "EngineVersion": "8.0.39",
+   "DBInstanceStatus": "stopped",
+   "Endpoint": {
+    "Address": "reports.c1x2y3z4.eu-west-1.rds.amazonaws.com",
+    "Port": 3306
+   },
+   "AllocatedStorage": 100,
+   "StorageType": "gp2",
+   "AvailabilityZone": "eu-west-1c",
+   "PubliclyAccessible": true,
+   "MasterUsername": "admin",
+   "StorageEncrypted": false,
+   "BackupRetentionPeriod": 1
+  }
+ ]
+}

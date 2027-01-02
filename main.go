@@ -14,6 +14,7 @@
 //	komolos-agent init                                 # start here: choose a source, then go on
 //	komolos-agent init ./shop-move                     # the same, with the workspace in ./shop-move
 //	komolos-agent --json                               # the sources as JSON, for scripts
+//	komolos-agent --scan --json                        # every database found, where and how, as JSON
 //	komolos-agent --reads ssh --targets hosts.txt      # show the exact commands, run nothing
 //	komolos-agent --collect ssh --targets hosts.txt    # Linux servers over SSH
 //	komolos-agent --print-wrapper > komolos-discover   # script for target servers
@@ -56,6 +57,7 @@ const usage = `komolos-agent moves your databases and apps to infrastructure you
   komolos-agent init DIR             the same, keeping the move's files in DIR
 
 Before a move. These only read:
+  komolos-agent --scan [--json]      every database your logins reach: where, how found, its numbers
   komolos-agent --precheck postgres [ADDRESS] [--to ADDRESS]
                                      what would stop it, and what it leaves behind
   komolos-agent --connect postgres [ADDRESS]
@@ -120,6 +122,10 @@ func splitMode(args []string) (mode, target string, rest []string, err error) {
 		if target != "postgres" {
 			return "", "", nil, fmt.Errorf("--%s needs a target: postgres", mode)
 		}
+	case "scan":
+		if hasValue {
+			return "", "", nil, fmt.Errorf("--%s takes no value", mode)
+		}
 	case "print-wrapper", "version", "v", "help", "h", "terms", "privacy":
 		if hasValue {
 			return "", "", nil, fmt.Errorf("--%s takes no value", mode)
@@ -152,6 +158,8 @@ func main() {
 		fmt.Print(privacyText)
 	case "init":
 		err = runInit(ctx, rest)
+	case "scan":
+		err = runScan(ctx, rest)
 	case "collect":
 		err = runSSH(ctx, rest)
 	case "reads":

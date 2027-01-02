@@ -81,6 +81,12 @@ func (h *harness) press(keys ...string) {
 			msg = tea.KeyMsg{Type: tea.KeyTab}
 		case "esc":
 			msg = tea.KeyMsg{Type: tea.KeyEsc}
+		case "left":
+			msg = tea.KeyMsg{Type: tea.KeyLeft}
+		case "right":
+			msg = tea.KeyMsg{Type: tea.KeyRight}
+		case "backspace":
+			msg = tea.KeyMsg{Type: tea.KeyBackspace}
 		default:
 			msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
 		}
@@ -316,11 +322,14 @@ func TestViewFitsTheWindow(t *testing.T) {
 	})
 	h.press("1")
 	h.waitPrompt(h.m.focus.job)
-	for _, size := range [][2]int{{72, 20}, {96, 24}, {120, 36}, {200, 50}} {
+	for _, size := range [][2]int{{30, 8}, {40, 12}, {72, 20}, {80, 24}, {96, 24}, {120, 36}, {200, 50}} {
 		h.m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		for _, focusHome := range []bool{false, true} {
-			if focusHome {
+		for _, state := range []string{"job", "home", "commands"} {
+			switch state {
+			case "home":
 				h.press("esc")
+			case "commands":
+				h.m.Update(tea.KeyMsg{Type: tea.KeyCtrlK})
 			}
 			lines := strings.Split(h.view(), "\n")
 			if len(lines) != size[1] {
@@ -328,11 +337,11 @@ func TestViewFitsTheWindow(t *testing.T) {
 			}
 			for _, l := range lines {
 				if lipgloss.Width(l) > size[0] {
-					t.Errorf("%v: line %d wide: %q", size, lipgloss.Width(l), l)
+					t.Errorf("%v %s: line %d wide: %q", size, state, lipgloss.Width(l), l)
 				}
 			}
 		}
-		h.press("tab", "tab")
+		h.press("esc", "tab", "tab")
 	}
 }
 

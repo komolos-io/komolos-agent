@@ -25,21 +25,41 @@ REPO="komolos-io/komolos-agent"
 BIN="komolos-agent"
 
 # Colour only on an interactive terminal, and never with NO_COLOR set.
+# A status is the terminal's own mark: a shape on a tinted cell, so it reads
+# without colour too. 24-bit colour where the terminal says it has it.
 if [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != dumb ]; then
-	C_OK=$(printf '\033[38;5;42;1m') C_BAD=$(printf '\033[38;5;203;1m')
+	case "${COLORTERM:-}" in
+	truecolor | 24bit)
+		C_OK=$(printf '\033[38;2;163;190;140;1m') C_BAD=$(printf '\033[38;2;224;134;142;1m') C_SKIP=$(printf '\033[38;2;141;151;170m')
+		T_OK=$(printf '\033[48;2;54;63;59m') T_BAD=$(printf '\033[48;2;66;52;60m') T_SKIP=$(printf '\033[48;2;38;43;52m')
+		;;
+	*)
+		C_OK=$(printf '\033[38;5;108;1m') C_BAD=$(printf '\033[38;5;174;1m') C_SKIP=$(printf '\033[38;5;245m')
+		T_OK=$(printf '\033[48;5;237m') T_BAD=$(printf '\033[48;5;237m') T_SKIP=$(printf '\033[48;5;236m')
+		;;
+	esac
+	# A terminal that says its background is light gets the shapes without the tint.
+	case "${COLORFGBG:-}" in *';7' | *';15') T_OK='' T_BAD='' T_SKIP='' ;; esac
 	C_DIM=$(printf '\033[2m') C_AQUA=$(printf '\033[38;5;44m') C_OFF=$(printf '\033[0m')
 else
-	C_OK='' C_BAD='' C_DIM='' C_AQUA='' C_OFF=''
+	C_OK='' C_BAD='' C_SKIP='' T_OK='' T_BAD='' T_SKIP='' C_DIM='' C_AQUA='' C_OFF=''
 fi
 say() { printf '%s\n' "$*" >&2; }
-MARK_OK='+'
-case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in *UTF-8* | *utf-8* | *utf8*) MARK_OK='✓' ;; esac
-row() { # mark label value
-	case $1 in ok) m="${C_OK}${MARK_OK}${C_OFF}" ;; skip) m="${C_DIM}-${C_OFF}" ;; *) m="${C_BAD}x${C_OFF}" ;; esac
-	printf '  %s  %-14s%s%s%s\n' "$m" "$2" "$C_DIM" "$3" "$C_OFF" >&2
+# Passed, not checked, failed. Plain ASCII where the terminal is not UTF-8.
+M_OK='+' M_SKIP='-' M_BAD='x'
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in *UTF-8* | *utf-8* | *utf8*) M_OK='●' M_SKIP='○' M_BAD='■' ;; esac
+chip() { # state: its mark, three cells wide
+	case $1 in
+	ok) printf '%s%s %s %s' "$T_OK" "$C_OK" "$M_OK" "$C_OFF" ;;
+	skip) printf '%s%s %s %s' "$T_SKIP" "$C_SKIP" "$M_SKIP" "$C_OFF" ;;
+	*) printf '%s%s %s %s' "$T_BAD" "$C_BAD" "$M_BAD" "$C_OFF" ;;
+	esac
+}
+row() { # state label value
+	printf ' %s %-14s%s%s%s\n' "$(chip "$1")" "$2" "$C_DIM" "$3" "$C_OFF" >&2
 }
 fail() {
-	printf '  %sx komolos install: %s%s\n' "$C_BAD" "$*" "$C_OFF" >&2
+	printf ' %s %skomolos install: %s%s\n' "$(chip bad)" "$C_BAD" "$*" "$C_OFF" >&2
 	exit 1
 }
 banner() {
