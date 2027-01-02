@@ -159,6 +159,22 @@ func (m *Model) draw() string {
 		b.WriteString(fit(m.status(w), w))
 		return b.String()
 	}
+	if m.estateHome() {
+		body := m.estateBody(w, bodyH)
+		switch {
+		case m.est.form != nil:
+			body = overlay(body, m.formBox(w), w)
+		case m.est.help:
+			body = overlay(body, m.helpBox(w), w)
+		case m.palette != nil:
+			body = overlay(body, m.paletteBox(w, bodyH), w)
+		}
+		for _, l := range rows(body, bodyH) {
+			b.WriteString(fit(l, w) + "\n")
+		}
+		b.WriteString(fit(m.status(w), w))
+		return b.String()
+	}
 	var left []string
 	pw := 0
 	if w >= 96 && m.several() {
@@ -214,6 +230,15 @@ func (m *Model) header(w int) string {
 		waiting--
 	}
 	var parts []string
+	if m.est != nil && m.est.scanning {
+		reading := 0
+		for _, s := range m.est.es.View().Sources {
+			if s.State == "scanning" {
+				reading++
+			}
+		}
+		parts = append(parts, m.spin()+" "+sDim.Render("reading "+plural(reading, "place", "places")))
+	}
 	if running > 0 {
 		parts = append(parts, m.spin()+" "+sDim.Render(strconv.Itoa(running)+" running"))
 	}
@@ -252,7 +277,7 @@ func (m *Model) status(w int) string {
 
 // spare is the order in which keys give way when the line is too narrow
 // for all of them. What is not here, such as q and ⏎, stays longest.
-var spare = []string{"ctrl+k", "ctrl+r", "ctrl+o", "c", "r", "pgdn", "tab", "pgup", "l", "esc", "↑↓", "space"}
+var spare = []string{"ctrl+k", "?", "s", "/", "←→", "m", "ctrl+r", "ctrl+o", "c", "r", "pgdn", "tab", "pgup", "l", "esc", "↑↓", "space"}
 
 // fitKeys is as many of the key and word pairs as fit in room cells,
 // giving way in the order of spare, then from the left.
@@ -296,6 +321,9 @@ func (m *Model) keys() []string {
 	hint := func(pairs ...string) []string { return append(pairs, tab...) }
 	if m.palette != nil {
 		return []string{"↑↓", "move", "⏎", "run", "esc", "close"}
+	}
+	if m.estateHome() {
+		return m.estateKeys()
 	}
 	if v := m.consent; v != nil {
 		if v.doc != "" {
@@ -382,7 +410,11 @@ func (m *Model) panel(w int) []string {
 		}
 	}
 	home := m.focus.job == nil && m.focus.part == ""
-	item(home, sAccent.Render("◆"), "Choose source", "")
+	homeName := "Choose source"
+	if m.est != nil {
+		homeName = "Estate"
+	}
+	item(home, sAccent.Render("◆"), homeName, "")
 	for _, j := range m.jobs {
 		s := j.brief()
 		if (j.Kind == KindDiscover || j.Kind == KindCheck) && s.state == Done {

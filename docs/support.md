@@ -29,6 +29,8 @@ No customer has run a production move with it yet.
 
 | What | Level | Tried on |
 | --- | --- | --- |
+| Finding databases: Kubernetes, AWS RDS and Aurora, Docker and ports on this machine (the start screen, `--scan`) | **Checks only** | Stand-ins for `kubectl` and `aws`, and this machine. Never yet a real cluster or account |
+| Live numbers from a PostgreSQL database (**Connect** on the start screen) | **Checks only**: a read-only session | A stand-in PostgreSQL server that signs in with SCRAM, as PostgreSQL does. Never yet a real server |
 | Early check of a database (`--precheck postgres`) | **Checks only** | PostgreSQL 10 to 18 |
 | Connection test from the destination (`--connect postgres`) | **Checks only** | Real servers, over SSH and from a pod |
 | Is an AWS account ready for Lagos (`--ready aws-lagos`) | **Checks only** | A stand-in for AWS. Never yet a real account |
@@ -48,7 +50,8 @@ No customer has run a production move with it yet.
 
 | Screen | Command it runs | Code | Tests |
 | --- | --- | --- | --- |
-| What are you moving? | `init` | `internal/sessions`, `internal/tui` | `sessions_test.go`, `tui_test.go` |
+| Start screen: the databases found, Connect, Live | `init`, `--scan` | `internal/estate`, `internal/pgwire`, `internal/tui` | `estate_test.go`, `live_test.go`, `pgwire_test.go`, `tui/estate_test.go` |
+| Start a move by hand | `init` | `internal/sessions`, `internal/tui` | `sessions_test.go`, `tui_test.go` |
 | Source, Scope, Destination | `init` | `init_cmd.go`, `internal/dbcheck` | `init_cmd_test.go`, `dbcheck_test.go` |
 | Checks | `init`, `--precheck` | `internal/dbcheck`, `internal/precheck` | `precheck_integration_test.go` |
 | Copy | `init` | `init_pgrun.go`, `internal/pglive` | `init_pgrun_integration_test.go` |

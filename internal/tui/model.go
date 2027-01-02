@@ -12,6 +12,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/komolos-io/komolos-agent/internal/estate"
 	"github.com/komolos-io/komolos-agent/internal/sessions"
 	"github.com/komolos-io/komolos-agent/internal/ui"
 	"github.com/komolos-io/komolos-agent/internal/workspace"
@@ -36,6 +37,9 @@ type Options struct {
 	NoAnimation bool
 	// Consent, when set, is asked before anything else runs.
 	Consent *Consent
+	// Estate, when set, makes the home screen the estate: every database
+	// found with the logins on this machine, read as soon as it opens.
+	Estate *estate.Env
 }
 
 type (
@@ -129,6 +133,9 @@ type Model struct {
 	// showAll shows every step of a job, not one line for each stage that is
 	// done (ctrl+o); showLogins lists every login on Choose source (l).
 	showAll, showLogins bool
+
+	// est is the estate, the home screen, when Options.Estate is set.
+	est *estateState
 }
 
 type input struct {
@@ -145,6 +152,9 @@ func New(ctx context.Context, o Options) *Model {
 		inputs: map[*prompt]*input{}, reveal: map[*Job]int{}, born: map[*Job][]int{}}
 	if o.Consent != nil {
 		m.consent = &consentView{c: o.Consent}
+	}
+	if o.Estate != nil {
+		m.est = &estateState{env: *o.Estate, es: estate.New(m.box.wake)}
 	}
 	return m
 }
@@ -178,6 +188,16 @@ func (m *Model) moving() bool {
 	}
 	if m.consent == nil && m.report == nil || m.stopping || m.frame < introFrames {
 		return true
+	}
+	if m.est != nil && m.est.scanning {
+		return true
+	}
+	if m.est != nil {
+		for _, l := range m.est.es.View().Live {
+			if l.State == "connecting" {
+				return true
+			}
+		}
 	}
 	for _, j := range m.jobs {
 		s := j.brief()
@@ -326,6 +346,9 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	case tickMsg:
 		m.frame += max(msg.n, 1)
 		m.advance()
+		if m.est != nil {
+			m.tickEstate()
+		}
 		cmds := []tea.Cmd{m.drain(), m.tickCmd()}
 		if time.Since(m.loadedAt) > 1500*time.Millisecond {
 			cmds = append(cmds, m.loadCmd())
@@ -354,6 +377,20 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		m.cursor = min(m.cursor, max(len(m.selectable())-1, 0))
 		if msg.check {
 			m.setFlash("Logins checked with each provider.")
+		}
+		if m.est != nil && !msg.check {
+			m.startScan(msg.r)
+		}
+	case scanDoneMsg:
+		if m.est != nil {
+			m.est.scanning = false
+			if msg.err != nil {
+				m.setFlash(msg.err.Error())
+			}
+		}
+	case tickDoneMsg:
+		if m.est != nil {
+			m.est.ticking = false
 		}
 	case rediscoverMsg:
 		m.startDiscover(false)
@@ -436,6 +473,11 @@ func (m *Model) key(k tea.KeyMsg) tea.Cmd {
 	if m.palette != nil {
 		return m.paletteKey(k)
 	}
+	if m.estateHome() {
+		if cmd, ok := m.estateKey(k); ok {
+			return cmd
+		}
+	}
 	if s == "ctrl+k" || (s == "?" && !m.typing()) {
 		m.palette = &paletteView{}
 		return nil
@@ -469,6 +511,9 @@ func (m *Model) key(k tea.KeyMsg) tea.Cmd {
 		return nil
 	case "esc":
 		m.focus, m.scroll = focus{}, 0
+		if m.est != nil {
+			m.est.manual = false
+		}
 		return nil
 	case "pgup":
 		m.scroll += min(max(m.page-2, 1), m.above)

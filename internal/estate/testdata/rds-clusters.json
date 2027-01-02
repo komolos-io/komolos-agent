@@ -1,0 +1,35 @@
+{
+ "DBClusters": [
+  {
+   "DBClusterIdentifier": "analytics",
+   "Engine": "aurora-postgresql",
+   "EngineVersion": "15.5",
+   "EngineMode": "provisioned",
+   "Status": "available",
+   "Endpoint": "analytics.cluster-c1x2y3z4.eu-west-1.rds.amazonaws.com",
+   "ReaderEndpoint": "analytics.cluster-ro-c1x2y3z4.eu-west-1.rds.amazonaws.com",
+   "Port": 5432,
+   "MasterUsername": "analytics",
+   "DatabaseName": "warehouse",
+   "StorageEncrypted": true,
+   "ClusterCreateTime": "2024-11-20T10:00:00Z",
+   "BackupRetentionPeriod": 14,
+   "AvailabilityZones": [
+    "eu-west-1a",
+    "eu-west-1b",
+    "eu-west-1c"
+   ],
+   "IAMDatabaseAuthenticationEnabled": true,
+   "DBClusterMembers": [
+    {
+     "DBInstanceIdentifier": "analytics-1",
+     "IsClusterWriter": true
+    },
+    {
+     "DBInstanceIdentifier": "analytics-2",
+     "IsClusterWriter": false
+    }
+   ]
+  }
+ ]
+}

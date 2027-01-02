@@ -176,6 +176,9 @@ type flow struct {
 	stages
 	ctx context.Context
 	t   term
+	// given is a database address found for the engineer, used without
+	// asking for it again.
+	given string
 	// in is handed to the Kubernetes copy in line mode, for its yes.
 	in         io.Reader
 	dir        string
@@ -243,7 +246,8 @@ func (f *flow) next(c *sessions.Choice) error {
 	case c.Kind == "server":
 		return f.servers()
 	case c.Kind == "database":
-		return f.database("")
+		f.given = c.Address
+		return f.database(c.Address)
 	case c.Session.Provider == sessions.Kubernetes:
 		return f.cluster(c.Session.Name)
 	}
@@ -646,7 +650,10 @@ func (f *flow) database(prefill string) error {
 	if prefill != "" {
 		hint = "Enter for " + prefill + ", or a connection string"
 	}
-	answer := f.ask("Where is the database?", hint)
+	answer := ""
+	if f.given == "" || prefill != f.given {
+		answer = f.ask("Where is the database?", hint)
+	}
 	if answer == "" {
 		answer = prefill
 	}

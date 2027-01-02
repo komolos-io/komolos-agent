@@ -1,0 +1,6 @@
+payments   ledger-1               212m   1290Mi
+payments   ledger-2               35m    820Mi
+payments   ledger-3               31m    805Mi
+shop       orders-db-0            48m    412Mi
+cms        cms-mysql-7d9f8-abcde  9m     380Mi
+shop       web-5f                 1m     20Mi

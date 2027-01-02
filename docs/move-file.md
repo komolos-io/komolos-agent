@@ -2,6 +2,22 @@
 
 ## Keys
 
+On the start screen, the databases found:
+
+| Key | What it does |
+| --- | --- |
+| `↑` `↓` | the next database |
+| `enter`, `c` | connect: a form with every detail, then the database's own numbers, live |
+| `←` `→`, `1` to `4` | Overview, Metrics, How found, Live |
+| `tab` | the places read; `enter` on one shows only its databases, or signs in |
+| `/` | filter by any word: name, engine, cluster, region |
+| `s` | sort by what moves, size, name or place |
+| `r` | read every place again |
+| `m` | start a move of that database |
+| `x` | close its connection |
+
+Everywhere:
+
 | Key | What it does |
 | --- | --- |
 | `↑` `↓`, `enter`, or a number | pick |

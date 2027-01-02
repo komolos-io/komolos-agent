@@ -368,6 +368,19 @@ func TestInitDatabaseChecksAgain(t *testing.T) {
 	}
 }
 
+// A database found on the start screen comes with its address: it is used,
+// not asked for again.
+func TestInitDatabaseFoundIsNotAskedFor(t *testing.T) {
+	f := &fakes{listening: pgListening, dbReply: map[string]string{"psql": pgOut}}
+	out, err := run(t, f, &sessions.Choice{Kind: "database", Address: "postgresql://app@db1:5432/shop"}, "1\n1\npostgresql://app@db2:5432/shop\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "Where is the database?") || !strings.Contains(out, "PostgreSQL 16.4") || !strings.Contains(f.yaml, `database: "postgresql://app@db1:5432/shop"`) {
+		t.Errorf("output:\n%s\nkomolos.yaml:\n%s", out, f.yaml)
+	}
+}
+
 func TestInitDatabaseWholeServerToNamespace(t *testing.T) {
 	f := &fakes{listening: pgListening, dbReply: map[string]string{"psql": pgOut}}
 	out, err := run(t, f, &sessions.Choice{Kind: "database"}, "db1\n2\n2\n2\nshop-db\n")

@@ -23,8 +23,38 @@ type command struct {
 
 func (m *Model) commands() []command {
 	var out []command
-	if m.focus != (focus{}) {
-		out = append(out, command{"Choose source", "esc", func() tea.Cmd { m.focus, m.scroll = focus{}, 0; return nil }})
+	home := "Choose source"
+	if m.est != nil {
+		home = "Estate"
+	}
+	if m.focus != (focus{}) || m.est != nil && m.est.manual {
+		out = append(out, command{home, "esc", func() tea.Cmd {
+			m.focus, m.scroll = focus{}, 0
+			if m.est != nil {
+				m.est.manual = false
+			}
+			return nil
+		}})
+	}
+	if m.est != nil && !m.est.manual {
+		key := func(k string) func() tea.Cmd {
+			return func() tea.Cmd {
+				m.focus, m.scroll = focus{}, 0
+				cmd, _ := m.estateKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)})
+				return cmd
+			}
+		}
+		out = append(out,
+			command{"Connect to the database under the cursor", "c", key("c")},
+			command{"Read every place again", "r", key("r")},
+			command{"Sort the databases another way", "s", key("s")},
+			command{"Filter the databases", "/", key("/")},
+			command{"Start a move of the database under the cursor", "m", key("m")},
+			command{"Start a move by hand: pick the source yourself", "", func() tea.Cmd {
+				m.focus, m.est.manual = focus{}, true
+				return nil
+			}},
+			command{"Show every key", "?", key("?")})
 	}
 	for _, j := range m.jobs {
 		if (j.Kind != KindFlow && j.Kind != KindSignIn) || m.focus.job == j {
@@ -37,18 +67,18 @@ func (m *Model) commands() []command {
 		}
 		out = append(out, command{label, "tab", func() tea.Cmd { m.show(j); return nil }})
 	}
-	home := func(key string) func() tea.Cmd {
+	homeKey := func(key string) func() tea.Cmd {
 		return func() tea.Cmd { m.focus, m.scroll = focus{}, 0; return m.homeKey(key) }
 	}
-	if m.report != nil {
+	if m.report != nil && (m.est == nil || m.est.manual) {
 		logins := "Show every login"
 		if m.showLogins {
 			logins = "Hide the logins"
 		}
 		out = append(out,
-			command{logins, "l", home("l")},
-			command{"Check each login with its provider", "c", home("c")},
-			command{"Read the logins again", "r", home("r")})
+			command{logins, "l", homeKey("l")},
+			command{"Check each login with its provider", "c", homeKey("c")},
+			command{"Read the logins again", "r", homeKey("r")})
 	}
 	steps, hosts := "Show every step", "Show hosts in full"
 	if m.showAll {

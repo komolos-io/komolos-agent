@@ -4,6 +4,25 @@
 
 ### Added
 
+- The start screen is the estate: every database your logins on this machine
+  reach, read as soon as it opens, with nothing asked. Each one says where it
+  was found (Kubernetes context › namespace › workload, AWS profile › region ›
+  instance, or this machine) and how: the commands run and what they showed.
+  It reads every Kubernetes context, every AWS account once across its
+  regions (Aurora members under their cluster), Docker and the usual database
+  ports here, and lists the servers in `~/.ssh/config` to read on a key. CPU,
+  memory and storage come from `kubectl top` and CloudWatch, drawn as graphs.
+  A place that needs a sign-in, or was refused, says so and what to run.
+- **Connect** opens one form with everything a connection needs: the way in
+  (`kubectl port-forward` or direct), host, port, database, user, the
+  password (typed, read from the Kubernetes secret or Secrets Manager entry
+  the database already uses, or `~/.pgpass`) and TLS. The session is
+  read-only, and the **Live** tab shows the database's own numbers every two
+  seconds: transactions, rows, connections, cache hits, the largest tables,
+  replication, and what a move would need changed. A typed password is never
+  drawn and is not kept.
+- `--scan` prints the same as lines, and `--scan --json` for scripts.
+  **Start a move by hand** (ctrl+k) still opens the old start screen.
 - A PostgreSQL move between servers now checks its own work. The structure of
   the source is read before the copy, while it copies and at the cutover
   question, and compared with the destination's: tables, columns,
