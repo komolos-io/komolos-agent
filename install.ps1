@@ -24,11 +24,14 @@
     $vt = $false
     try { $vt = [bool]$Host.UI.SupportsVirtualTerminal } catch { }
     $e = [char]27
-    $okMark = if ($vt) { [char]0x2713 } else { "+" }
     function Paint($code, $text) { if ($vt) { "$e[${code}m$text$e[0m" } else { $text } }
+    # A status is the terminal's own mark: a shape on a tinted cell, so it
+    # reads without colour too. Passed, not checked, failed.
+    $marks = if ($vt) { @{ ok = [char]0x25CF; skip = [char]0x25CB; bad = [char]0x25A0 } } else { @{ ok = "+"; skip = "-"; bad = "x" } }
+    $chips = @{ ok = "38;2;163;190;140;1;48;2;54;63;59"; skip = "38;2;141;151;170;48;2;38;43;52"; bad = "38;2;224;134;142;1;48;2;66;52;60" }
     function Row($mark, $label, $value) {
-        $m = switch ($mark) { "ok" { Paint "38;5;42;1" $okMark } "skip" { Paint "2" "-" } default { Paint "38;5;203;1" "x" } }
-        Write-Host ("  $m  " + $label.PadRight(14) + (Paint "2" $value))
+        $s = if ($mark -eq "ok" -or $mark -eq "skip") { $mark } else { "bad" }
+        Write-Host (" " + (Paint $chips[$s] " $($marks[$s]) ") + " " + $label.PadRight(14) + (Paint "2" $value))
     }
 
     $banner = @'

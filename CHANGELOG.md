@@ -74,6 +74,10 @@
   when there is more than one.
 - Options that only write a plan say so.
 - The README is one page. The details are in `docs/`.
+- The installers mark each step with a shape on a tinted cell: ● done,
+  ○ not checked, ■ failed. The shapes read without colour, the tint is left
+  out where the terminal says its background is light, and a terminal that is
+  not UTF-8 gets `+`, `-` and `x`.
 
 - The full-screen interface has a new look: more contrast, one accent colour,
   named stages, less clutter, and colours for light terminals too. What is
